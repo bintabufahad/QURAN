@@ -77,7 +77,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
       surah: 2,
       startAyah: 131,
       endAyah: 286,
-      reciterId: 'mp3q-253', // الشيخ إسلام صبحي
+      reciterId: 'mp3q-123', // الشيخ مشاري راشد العفاسي
     },
   ]);
 
@@ -137,7 +137,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
 
   const loadBaqarahExamplePreset = () => {
     setConfigId('preset-baqarah-example');
-    setConfigName('سورة البقرة · القطامي + قارئي المفضل + إسلام صبحي');
+    setConfigName('سورة البقرة · القطامي + قارئي المفضل + العفاسي');
     setSurah(2);
     setAutoFallback(true);
     setDefaultFallbackId('mp3q-86');
@@ -152,14 +152,13 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
         reciterId: customFirst ? 'custom-upload' : 'mp3q-51', // تلاوة مرفوعة أو عبد الباسط المجود
         customAudioId: customFirst?.id,
       },
-      { id: 'ex-3', surah: 2, startAyah: 131, endAyah: 286, reciterId: 'mp3q-253' },
+      { id: 'ex-3', surah: 2, startAyah: 131, endAyah: 286, reciterId: 'mp3q-123' },
     ]);
   };
 
   const loadIncompleteFallbackPreset = () => {
-    // سورة الصافات (37) غير متوفرة في مصحف إسلام صبحي (109/114)
     setConfigId('preset-incomplete-fallback');
-    setConfigName('سورة الصافات (٣٧) · الانتقال التلقائي للقارئ البديل');
+    setConfigName('سورة الصافات (٣٧) · الدوسري + القطامي + النفيس');
     setSurah(37);
     setAutoFallback(true);
     setDefaultFallbackId('mp3q-86');
@@ -169,7 +168,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
         surah: 37,
         startAyah: 1,
         endAyah: 75,
-        reciterId: 'mp3q-253', // إسلام صبحي -> يتحول تلقائياً لناصر القطامي
+        reciterId: 'mp3q-92', // ياسر الدوسري
         fallbackReciterId: 'mp3q-86',
       },
       {
@@ -357,7 +356,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
             Create Your Own Recitation — Multi-Reciter & Custom Audio Studio
           </p>
           <p className="text-xs text-stone-700 mt-1.5 max-w-2xl">
-            ادمج عدة قراء في تلاوة واحدة متصلة بحسب نطاق الآيات، وارفع تسجيلات قارئك المفضل مباشرة داخل أي نطاق آيات ثم أكمل الباقي مع الشيخ أحمد النفيس أو إسلام صبحي أو ناصر القطامي أو عبد الباسط المجود.
+            ادمج عدة قراء في تلاوة واحدة متصلة بحسب نطاق الآيات، وارفع تسجيلات قارئك المفضل مباشرة داخل أي نطاق آيات ثم أكمل الباقي مع الشيخ مشاري العفاسي أو أحمد النفيس أو ناصر القطامي أو عبد الباسط المجود.
           </p>
         </div>
 
@@ -381,8 +380,8 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span className="leading-tight">
-              <span className="block text-xs font-semibold">تجربة البديل التلقائي (الصافات)</span>
-              <span className="block text-[9.5px] text-stone-500">Test Missing Surah Fallback</span>
+              <span className="block text-xs font-semibold">نموذج الصافات (٣ قراء)</span>
+              <span className="block text-[9.5px] text-stone-500">As-Saffat Multi-Reciter Preset</span>
             </span>
           </button>
 
@@ -1043,7 +1042,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
                 Reciter Collection Completeness & Mujawwad Editions
               </p>
               <p className="text-xs text-stone-600 mt-1">
-                يشمل عبد الباسط والمنشاوي والحصري بالمصحف المجود الأطول، مع القطامي والنفيس والعفاسي وإسلام صبحي.
+                جميع القراء المعتمدين ١١٤/١١٤ سورة بتوقيت دقيق لكل آية: العفاسي، أحمد النفيس، القطامي، الدوسري، المعيقلي، عبد الباسط، المنشاوي، والحصري.
               </p>
             </div>
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, ZoomIn, ZoomOut, RotateCcw, Info, CheckCircle2, Database } from 'lucide-react';
+import { Download, ZoomIn, ZoomOut, RotateCcw, Info, Maximize2, Minimize2 } from 'lucide-react';
 import {
   GraphDatasetSource,
   ParsedSyntaxGraph,
@@ -11,11 +11,13 @@ import {
 interface DependencyGraphCanvasProps {
   graphs: ParsedSyntaxGraph[];
   words: WordMorphology[];
-  hasGoldTreebank: boolean;
+  hasGoldTreebank?: boolean;
   graphSource?: GraphDatasetSource;
   ayahKey: string;
   selectedWordIndex: number | null;
   onSelectWord: (wordIndex: number) => void;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
 }
 
 /** Exact corpus.quran.com Part-of-Speech color palette */
@@ -155,11 +157,11 @@ interface WordGroupLayout {
 
 export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
   graphs,
-  hasGoldTreebank,
-  graphSource,
   ayahKey,
   selectedWordIndex,
   onSelectWord,
+  isMaximized = false,
+  onToggleMaximize,
 }) => {
   const [activeGraphIdx, setActiveGraphIdx] = useState(0);
   const [zoom, setZoom] = useState(1);
@@ -176,8 +178,6 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
 
   const safeIdx = activeGraphIdx < graphs.length ? activeGraphIdx : 0;
   const graph = graphs[safeIdx];
-  const effectiveSource =
-    graph?.source || graphSource || (hasGoldTreebank ? 'qac-gold-treebank' : 'eqtb-noorbayan');
 
   const layout = useMemo(() => {
     if (!graph) return null;
@@ -484,26 +484,23 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
 
   return (
     <div className="h-full w-full min-w-0 flex flex-col border border-[#B6CDA2]/60 rounded-xl bg-[#FCF9F0] overflow-hidden">
-      {/* Fixed-Height Single-Line Toolbar */}
-      <div className="h-[34px] shrink-0 flex items-center justify-between gap-2 px-2.5 border-b border-[#B6CDA2]/40 bg-[#F4F0E4] overflow-hidden">
-        <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-          {effectiveSource === 'qac-gold-treebank' ? (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-900 truncate">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
-              <span className="font-semibold truncate">QAC v2.0 Gold Treebank</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-900 truncate">
-              <Database className="w-3.5 h-3.5 shrink-0 text-sky-700" />
-              <span className="font-semibold truncate">NoorBayan EQTB</span>
-            </span>
-          )}
-          <span aria-hidden="true" className="text-stone-400 shrink-0">
-            ·
-          </span>
-          <span className="text-[11px] font-mono-tabular text-stone-600 whitespace-nowrap shrink-0">
-            {layout.wordGroups.length} words · {layout.edgeLayouts.length} arcs
-          </span>
+      {/* Single Compact Top Bar: Graph Switcher Pills + Zoom / SVG / Fullscreen */}
+      <div className="h-[32px] shrink-0 flex items-center justify-between gap-2 px-2 border-b border-[#B6CDA2]/40 bg-[#F4F0E4] overflow-hidden">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar whitespace-nowrap">
+          {graphs.map((g, idx) => (
+            <button
+              key={g.graphNumber}
+              type="button"
+              onClick={() => setActiveGraphIdx(idx)}
+              className={`px-2 py-0.5 text-[11px] font-bold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                safeIdx === idx
+                  ? 'bg-[#B6CDA2] text-black shadow-2xs'
+                  : 'bg-white text-stone-700 border border-[#B6CDA2]/40 hover:bg-[#B6CDA2]/20'
+              }`}
+            >
+              Graph {idx + 1}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -542,28 +539,25 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
             <Download className="w-3 h-3" />
             <span>SVG</span>
           </button>
+          {onToggleMaximize && (
+            <button
+              type="button"
+              onClick={onToggleMaximize}
+              aria-label={isMaximized ? 'Minimize graph' : 'Full screen graph'}
+              title={isMaximized ? 'Minimize' : 'Full Screen'}
+              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isMaximized ? (
+                <>
+                  <Minimize2 className="w-3 h-3" />
+                  <span>Close</span>
+                </>
+              ) : (
+                <Maximize2 className="w-3 h-3" />
+              )}
+            </button>
+          )}
         </div>
-      </div>
-
-      {/* Fixed-Height Graph Switcher Bar (Always 32px tall; horizontal scroll for many graphs) */}
-      <div className="h-[32px] shrink-0 flex items-center gap-1.5 px-2.5 border-b border-[#B6CDA2]/30 bg-[#FAF6EB] overflow-x-auto custom-scrollbar whitespace-nowrap">
-        <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider shrink-0 mr-1">
-          Graphs ({graphs.length}):
-        </span>
-        {graphs.map((g, idx) => (
-          <button
-            key={g.graphNumber}
-            type="button"
-            onClick={() => setActiveGraphIdx(idx)}
-            className={`px-2 py-0.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              safeIdx === idx
-                ? 'bg-[#B6CDA2] text-black shadow-2xs'
-                : 'bg-white text-stone-700 border border-[#B6CDA2]/40 hover:bg-[#B6CDA2]/20'
-            }`}
-          >
-            Graph {idx + 1}
-          </button>
-        ))}
       </div>
 
       {/* Exact corpus.quran.com Dependency Graph SVG Canvas (Scrollable X & Y inside fixed box) */}
@@ -575,7 +569,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
             display: 'flex',
             justifyContent: 'center',
           }}
-          className="py-2.5 px-3"
+          className="py-1.5 px-2"
         >
           <svg
             ref={svgRef}
@@ -880,42 +874,44 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
         </div>
       </div>
 
-      {/* Fixed-Height Bilingual Inspection Footer */}
-      <div className="h-[30px] shrink-0 px-3 border-t border-[#B6CDA2]/40 bg-[#F4F0E4] flex items-center gap-2 text-xs overflow-hidden whitespace-nowrap">
-        {activeEdge ? (
-          <div className="flex items-center gap-2 text-stone-900 min-w-0 truncate">
-            <span
-              className="w-2.5 h-2.5 rounded-sm shrink-0"
-              style={{ backgroundColor: activeEdge.color }}
-            />
-            <span className="font-semibold shrink-0">{activeEdge.edge.arabicLabel}</span>
-            <span className="text-[11px] text-stone-600 truncate">
-              ({activeEdge.edge.englishLabel} — {activeEdge.edge.description})
-            </span>
-          </div>
-        ) : activeNode ? (
-          <div className="flex items-center gap-2 text-stone-900 min-w-0 truncate">
-            <Info className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-            <span className="font-semibold shrink-0">
-              {activeNode.kind === 'phrase'
-                ? `${activeNode.phraseType} — ${activeNode.phraseArabic || ARABIC_PHRASE_FALLBACK[activeNode.phraseType || '']}`
-                : `${activeNode.arabic} — ${activeNode.posArabic || ARABIC_POS_FALLBACK[activeNode.pos || ''] || activeNode.pos}`}
-            </span>
-            <span className="text-[11px] text-stone-600 truncate">
-              {activeNode.kind === 'phrase'
-                ? `(${activeNode.phraseLabel})`
-                : `(${activeNode.pos})`}
-            </span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 text-stone-700 min-w-0 truncate">
-            <Info className="w-3.5 h-3.5 shrink-0 text-emerald-800" />
-            <span className="truncate">
-              Hover an arc or click a word to inspect syntax relations · Graph {safeIdx + 1} of {graphs.length}
-            </span>
-          </div>
-        )}
-      </div>
+      {/* Show Bilingual Inspection Footer ONLY in Fullscreen mode to maximize graph viewport */}
+      {isMaximized && (
+        <div className="h-[30px] shrink-0 px-3 border-t border-[#B6CDA2]/40 bg-[#F4F0E4] flex items-center gap-2 text-xs overflow-hidden whitespace-nowrap">
+          {activeEdge ? (
+            <div className="flex items-center gap-2 text-stone-900 min-w-0 truncate">
+              <span
+                className="w-2.5 h-2.5 rounded-sm shrink-0"
+                style={{ backgroundColor: activeEdge.color }}
+              />
+              <span className="font-semibold shrink-0">{activeEdge.edge.arabicLabel}</span>
+              <span className="text-[11px] text-stone-600 truncate">
+                ({activeEdge.edge.englishLabel} — {activeEdge.edge.description})
+              </span>
+            </div>
+          ) : activeNode ? (
+            <div className="flex items-center gap-2 text-stone-900 min-w-0 truncate">
+              <Info className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <span className="font-semibold shrink-0">
+                {activeNode.kind === 'phrase'
+                  ? `${activeNode.phraseType} — ${activeNode.phraseArabic || ARABIC_PHRASE_FALLBACK[activeNode.phraseType || '']}`
+                  : `${activeNode.arabic} — ${activeNode.posArabic || ARABIC_POS_FALLBACK[activeNode.pos || ''] || activeNode.pos}`}
+              </span>
+              <span className="text-[11px] text-stone-600 truncate">
+                {activeNode.kind === 'phrase'
+                  ? `(${activeNode.phraseLabel})`
+                  : `(${activeNode.pos})`}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-stone-700 min-w-0 truncate">
+              <Info className="w-3.5 h-3.5 shrink-0 text-emerald-800" />
+              <span className="truncate">
+                Hover an arc or click a word to inspect syntax relations · Graph {safeIdx + 1} of {graphs.length}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

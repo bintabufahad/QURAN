@@ -12,7 +12,6 @@ import { PistachioParticles } from './components/PistachioParticles';
 import { loadCustomAudioMeta } from './utils/customAudioStore';
 
 type ActiveView = 'dashboard' | 'recitation-builder' | 'sources';
-type LayoutPreference = 'auto' | DashboardLayoutMode;
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
@@ -27,7 +26,6 @@ export default function App() {
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(0);
   const [activePlayingAyahKey, setActivePlayingAyahKey] = useState<string | null>(null);
 
-  const [layoutPref, setLayoutPref] = useState<LayoutPreference>('auto');
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -49,7 +47,6 @@ export default function App() {
   }, []);
 
   const effectiveLayout: DashboardLayoutMode = useMemo(() => {
-    if (layoutPref !== 'auto') return layoutPref;
     // Quarter-screen / split-mode compact strip (e.g. 1/4th bottom split while Focus Timer uses top 3/4)
     if (viewport.height <= 460 || (viewport.width <= 380 && viewport.height <= 540)) {
       return 'quarter';
@@ -58,7 +55,7 @@ export default function App() {
       return 'portrait';
     }
     return 'landscape';
-  }, [layoutPref, viewport]);
+  }, [viewport]);
 
   useEffect(() => {
     fetch('/api/chapters')
@@ -128,69 +125,41 @@ export default function App() {
               بيان المصحف · Bayan Al-Mushaf
             </button>
 
-            <div className="flex items-center gap-3 shrink-0">
-              {activeView === 'dashboard' && (
-                <div className="hidden sm:flex items-center gap-1 bg-stone-950/80 border border-[#B6CDA2]/35 rounded-lg p-0.5 text-[11px]">
-                  {(
-                    [
-                      { id: 'auto', label: 'Auto' },
-                      { id: 'landscape', label: 'Landscape' },
-                      { id: 'portrait', label: 'Portrait' },
-                      { id: 'quarter', label: '1/4 Split' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setLayoutPref(opt.id)}
-                      className={`px-2 py-0.5 rounded font-semibold transition-colors whitespace-nowrap ${
-                        layoutPref === opt.id
-                          ? 'bg-[#B6CDA2] text-black'
-                          : 'text-stone-300 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <nav className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveView('dashboard')}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                    activeView === 'dashboard'
-                      ? 'bg-[#B6CDA2] text-black font-bold'
-                      : 'text-stone-300 hover:text-white'
-                  }`}
-                >
-                  المصحف
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('recitation-builder')}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                    activeView === 'recitation-builder'
-                      ? 'bg-[#B6CDA2] text-black font-bold'
-                      : 'text-stone-300 hover:text-white'
-                  }`}
-                >
-                  إنشاء تلاوة
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('sources')}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                    activeView === 'sources'
-                      ? 'bg-[#B6CDA2] text-black font-bold'
-                      : 'text-stone-300 hover:text-white'
-                  }`}
-                >
-                  المصادر
-                </button>
-              </nav>
-            </div>
+            <nav className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveView('dashboard')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'dashboard'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                المصحف
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('recitation-builder')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'recitation-builder'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                إنشاء تلاوة
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('sources')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'sources'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                المصادر
+              </button>
+            </nav>
           </div>
         </header>
       )}
@@ -202,8 +171,6 @@ export default function App() {
             chapters={chapters}
             reciters={reciters}
             layoutMode={effectiveLayout}
-            showExitQuarterButton={layoutPref === 'quarter'}
-            onExitQuarterMode={() => setLayoutPref('auto')}
             activePlayingAyahKey={activePlayingAyahKey}
             onOpenCreateRecitation={() => setActiveView('recitation-builder')}
           />

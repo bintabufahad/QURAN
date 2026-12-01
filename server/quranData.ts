@@ -1,9 +1,11 @@
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import readline from 'readline';
 import { createExtractorFromData } from 'node-unrar-js';
+import { getCacheDir } from './cacheDir.js';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const require = createRequire(import.meta.url);
 
 const MORPHOLOGY_URL =
   'https://raw.githubusercontent.com/mustafa0x/quran-morphology/master/quran-morphology.txt';
@@ -261,15 +263,8 @@ const store: QuranLinguisticsStore = {
   totalMorphSegments: 0,
 };
 
-function ensureCacheDir(): void {
-  if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-  }
-}
-
 async function fetchToCacheFile(url: string, filename: string): Promise<string> {
-  ensureCacheDir();
-  const filePath = path.join(CACHE_DIR, filename);
+  const filePath = path.join(getCacheDir(), filename);
   if (fs.existsSync(filePath)) {
     const stat = fs.statSync(filePath);
     if (stat.size > 10000) {
@@ -285,9 +280,32 @@ async function fetchToCacheFile(url: string, filename: string): Promise<string> 
   return filePath;
 }
 
+function loadUnrarWasmBinary(): ArrayBuffer | undefined {
+  const candidates: string[] = [];
+  try {
+    candidates.push(require.resolve('node-unrar-js/dist/js/unrar.wasm'));
+  } catch {
+    // Ignore resolve error in bundled environments
+  }
+  candidates.push(
+    path.resolve(process.cwd(), 'node_modules/node-unrar-js/dist/js/unrar.wasm')
+  );
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const b = fs.readFileSync(p);
+        return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return undefined;
+}
+
 async function ensureEqtbCsvFile(): Promise<string> {
-  ensureCacheDir();
-  const csvPath = path.join(CACHE_DIR, 'Quranic.csv');
+  const cacheDir = getCacheDir();
+  const csvPath = path.join(cacheDir, 'Quranic.csv');
   if (fs.existsSync(csvPath)) {
     const stat = fs.statSync(csvPath);
     if (stat.size > 10_000_000) {
@@ -295,7 +313,7 @@ async function ensureEqtbCsvFile(): Promise<string> {
     }
   }
 
-  const rarPath = path.join(CACHE_DIR, 'Quranic.rar');
+  const rarPath = path.join(cacheDir, 'Quranic.rar');
   let rarBuffer: Buffer;
   if (fs.existsSync(rarPath) && fs.statSync(rarPath).size > 1_000_000) {
     rarBuffer = fs.readFileSync(rarPath);
@@ -310,7 +328,11 @@ async function ensureEqtbCsvFile(): Promise<string> {
   }
 
   const arrayBuffer: ArrayBuffer = Uint8Array.from(rarBuffer).buffer;
-  const extractor = await createExtractorFromData({ data: arrayBuffer });
+  const wasmBinary = loadUnrarWasmBinary();
+  const extractor = await createExtractorFromData({
+    ...(wasmBinary ? { wasmBinary } : {}),
+    data: arrayBuffer,
+  });
   const extracted = extractor.extract({ files: ['Quranic.csv'] });
   const extractedFiles = [...extracted.files];
   const fileEntry = extractedFiles.find((f) => f.fileHeader.name.endsWith('Quranic.csv'));

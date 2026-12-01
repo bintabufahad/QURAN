@@ -40,9 +40,15 @@ interface ResolvedSegment {
   originalReciterName?: string;
   originalReciterArabicName?: string;
   isCustomAudio: boolean;
+  ayahAudioBaseUrl?: string;
   audioUrl: string;
   hasExactTiming: boolean;
   timingReadId?: number;
+}
+
+function buildPerAyahUrl(baseUrl: string, surah: number, ayah: number): string {
+  const clean = baseUrl.replace(/\/+$/, '');
+  return `${clean}/${String(surah).padStart(3, '0')}${String(ayah).padStart(3, '0')}.mp3`;
 }
 
 export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
@@ -141,7 +147,7 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
         }
       }
 
-      // 2. MP3Quran Reciter + Incomplete Collection Fallback Check
+      // 2. Curated Reciter (EveryAyah exact per-ayah MP3 or MP3Quran exact ms timings)
       let rec = reciterMap.get(seg.reciterId);
       let isFallbackApplied = false;
       let originalReciterName: string | undefined;
@@ -169,8 +175,46 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
         return;
       }
 
+      // If reciter supports direct per-ayah MP3 URLs, skip whole-surah streaming completely
+      if (rec.ayahAudioBaseUrl) {
+        const surahRes = await fetch(`/api/surah/${seg.surah}/verses`)
+          .then((r) => r.json())
+          .catch(() => ({ verses: [] }));
+        if (cancelled) return;
+
+        setTimings([]);
+        setVerses(surahRes.verses || []);
+        pendingSeekSec.current = 0;
+
+        setResolved({
+          segmentIndex: segmentIdx,
+          surah: seg.surah,
+          startAyah: seg.startAyah,
+          endAyah: seg.endAyah,
+          effectiveReciterName: rec.name,
+          effectiveReciterArabicName: rec.arabicName || rec.name,
+          isFallbackApplied,
+          originalReciterName,
+          originalReciterArabicName,
+          isCustomAudio: false,
+          ayahAudioBaseUrl: rec.ayahAudioBaseUrl,
+          audioUrl: buildPerAyahUrl(rec.ayahAudioBaseUrl, seg.surah, seg.startAyah),
+          hasExactTiming: true,
+        });
+
+        if (preloadAudioRef.current && seg.startAyah < seg.endAyah) {
+          preloadAudioRef.current.src = buildPerAyahUrl(
+            rec.ayahAudioBaseUrl,
+            seg.surah,
+            seg.startAyah + 1
+          );
+        }
+        return;
+      }
+
       const padded = String(seg.surah).padStart(3, '0');
-      const audioUrl = `${rec.serverUrl}${padded}.mp3`;
+      const cleanServer = rec.serverUrl.replace(/\/+$/, '');
+      const audioUrl = `${cleanServer}/${padded}.mp3`;
 
       const [timingRes, surahRes] = await Promise.all([
         rec.hasExactAyahTiming && rec.timingReadId
@@ -210,14 +254,20 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
 
       // Preload next segment MP3 if available
       const nextSeg = config.segments[segmentIdx + 1];
-      if (nextSeg && nextSeg.reciterId !== 'custom-upload') {
+      if (nextSeg && nextSeg.reciterId !== 'custom-upload' && preloadAudioRef.current) {
         let nextRec = reciterMap.get(nextSeg.reciterId);
         if (nextRec && !nextRec.availableSurahs.includes(nextSeg.surah) && config.autoFallback) {
           nextRec = reciterMap.get(nextSeg.fallbackReciterId || config.defaultFallbackReciterId);
         }
-        if (nextRec && preloadAudioRef.current) {
+        if (nextRec?.ayahAudioBaseUrl) {
+          preloadAudioRef.current.src = buildPerAyahUrl(
+            nextRec.ayahAudioBaseUrl,
+            nextSeg.surah,
+            nextSeg.startAyah
+          );
+        } else if (nextRec) {
           const nextPadded = String(nextSeg.surah).padStart(3, '0');
-          preloadAudioRef.current.src = `${nextRec.serverUrl}${nextPadded}.mp3`;
+          preloadAudioRef.current.src = `${nextRec.serverUrl.replace(/\/+$/, '')}/${nextPadded}.mp3`;
         }
       }
     };
@@ -267,6 +317,15 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
     audio.load();
 
     const onLoadedMetadata = () => {
+      if (resolved.ayahAudioBaseUrl) {
+        setIsBuffering(false);
+        audio
+          .play()
+          .then(() => setIsPlaying(true))
+          .catch(() => setIsPlaying(false));
+        return;
+      }
+
       let activeTimings = timings;
       if (activeTimings.length === 0 && !resolved.isCustomAudio && audio.duration) {
         activeTimings = computeProportionalTimings(audio.duration);
@@ -303,12 +362,20 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
     };
   }, [resolved]);
 
-  // Monitor playback progress, update active Ayah, and transition smoothly between segments
+  // Monitor playback progress, update active Ayah, and transition smoothly between ayahs/segments
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !resolved || !config) return;
 
     const onTimeUpdate = () => {
+      if (resolved.ayahAudioBaseUrl) {
+        const span = Math.max(1, resolved.endAyah - resolved.startAyah + 1);
+        const done = Math.max(0, currentAyah - resolved.startAyah);
+        const sub = audio.duration ? Math.min(1, audio.currentTime / audio.duration) : 0;
+        setProgressPct(Math.min(100, ((done + sub) / span) * 100));
+        return;
+      }
+
       const currMs = audio.currentTime * 1000;
 
       if (resolved.isCustomAudio) {
@@ -347,6 +414,24 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
     };
 
     const onEnded = () => {
+      if (resolved.ayahAudioBaseUrl) {
+        if (currentAyah < resolved.endAyah) {
+          const nextAyah = currentAyah + 1;
+          setCurrentAyah(nextAyah);
+          onActiveAyahChange(`${resolved.surah}:${nextAyah}`);
+          audio.src = buildPerAyahUrl(resolved.ayahAudioBaseUrl, resolved.surah, nextAyah);
+          audio.play().catch(() => setIsPlaying(false));
+          if (preloadAudioRef.current && nextAyah < resolved.endAyah) {
+            preloadAudioRef.current.src = buildPerAyahUrl(
+              resolved.ayahAudioBaseUrl,
+              resolved.surah,
+              nextAyah + 1
+            );
+          }
+          return;
+        }
+      }
+
       if (segmentIdx < config.segments.length - 1) {
         setSegmentIdx((i) => i + 1);
       } else {
@@ -360,7 +445,7 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
       audio.removeEventListener('timeupdate', onTimeUpdate);
       audio.removeEventListener('ended', onEnded);
     };
-  }, [resolved, timings, segmentIdx, config, currentAyah]);
+  }, [resolved, timings, segmentIdx, config, currentAyah, onActiveAyahChange]);
 
   if (!config) return null;
 
@@ -386,6 +471,13 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
     }
     if (targetAyah > resolved.endAyah) {
       if (segmentIdx < config.segments.length - 1) setSegmentIdx((i) => i + 1);
+      return;
+    }
+    if (resolved.ayahAudioBaseUrl && audioRef.current) {
+      setCurrentAyah(targetAyah);
+      onActiveAyahChange(`${resolved.surah}:${targetAyah}`);
+      audioRef.current.src = buildPerAyahUrl(resolved.ayahAudioBaseUrl, resolved.surah, targetAyah);
+      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
     const entry = timings.find((t) => t.ayah === targetAyah);

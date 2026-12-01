@@ -215,9 +215,9 @@ export const ResearchMatrixView: React.FC<ResearchMatrixViewProps> = ({
 
               <tr>
                 <td className="py-3 pl-4 font-semibold text-stone-900">
-                  تفسير السعدي (بالعربية والإنجليزية)
+                  التفاسير المعتمدة (السعدي · ابن كثير · المختصر)
                   <div className="text-[10px] font-normal text-stone-500">
-                    Tafsīr al-Sa‘dī · tafsir.app & English rendering
+                    Authentic Tafsīrs · AR & EN
                   </div>
                 </td>
                 <td className="py-3 pl-4">
@@ -227,30 +227,30 @@ export const ResearchMatrixView: React.FC<ResearchMatrixViewProps> = ({
                 </td>
                 <td className="py-3 pl-4">تفسير علمي موثق</td>
                 <td className="py-3 pl-4">
-                  تيسير الكريم الرحمن في تفسير كلام المنان مع الترجمة الإنجليزية الكاملة
+                  تفسير السعدي، تفسير ابن كثير (العربية والإنجليزية — دار السلام)، والمختصر في التفسير (العربية والإنجليزية)
                 </td>
                 <td className="py-3">
-                  عرض تفسير كل آية مباشرة في لوحة التفسير بالعربية والإنجليزية.
+                  عرض التفسير المعتمدة لكل آية مع زر إعدادات لإظهار أو إخفاء التفاسير المختارة.
                 </td>
               </tr>
 
               <tr>
                 <td className="py-3 pl-4 font-semibold text-stone-900">
-                  واجهة MP3Quran API v3
-                  <div className="text-[10px] font-normal text-stone-500">MP3Quran Audio API</div>
+                  EveryAyah & MP3Quran Audio v3
+                  <div className="text-[10px] font-normal text-stone-500">Per-Ayah & Exact-ms Audio</div>
                 </td>
                 <td className="py-3 pl-4">
                   <span className="text-emerald-800 font-medium">
-                    أكثر من ١٥٠ قارئاً (كاملة وناقصة)
+                    ١٢ قارئاً معتمداً (١١٤/١١٤ سورة كاملة)
                   </span>
                 </td>
-                <td className="py-3 pl-4">صوتيات + توقيت آيات</td>
+                <td className="py-3 pl-4">توقيت دقيق لكل آية</td>
                 <td className="py-3 pl-4">
-                  <code className="font-mono-tabular">reciters</code> +{' '}
+                  ملفات آيات مباشرة (<code className="font-mono-tabular">EveryAyah</code>) +{' '}
                   <code className="font-mono-tabular">ayat_timing</code>
                 </td>
                 <td className="py-3">
-                  يشغل مشغل الآيات ومنشئ التلاوات المتعدد القراء مع دعم البديل التلقائي.
+                  يشغل مشغل الآيات مع التكرار الثنائي ونطاق الآيات ومنشئ التلاوات المتعدد القراء بدقة تامة.
                 </td>
               </tr>
             </tbody>

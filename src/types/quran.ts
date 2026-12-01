@@ -172,6 +172,7 @@ export interface ReciterProfile {
   arabicName?: string;
   rewaya: string;
   serverUrl: string;
+  ayahAudioBaseUrl?: string;
   surahTotal: number;
   availableSurahs: number[];
   missingSurahs: number[];
@@ -236,7 +237,15 @@ export interface CoverageSummary {
   irabCoveredAyahs: number;
 }
 
+export type TafsirEditionId =
+  | 'saadi-ar'
+  | 'ibn-kathir-ar'
+  | 'ibn-kathir-en'
+  | 'khulasa-ar'
+  | 'khulasa-en';
+
 export interface TafsirSadiResponse {
+  edition?: TafsirEditionId;
   ayahKey: string;
   surah: number;
   ayah: number;
@@ -245,6 +254,7 @@ export interface TafsirSadiResponse {
   bookTitle: string;
   author: string;
   sourceLabel: string;
-  tashkeelPolicy: string;
+  language?: 'ar' | 'en';
+  tashkeelPolicy?: string;
 }
 

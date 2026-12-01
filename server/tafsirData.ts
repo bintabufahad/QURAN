@@ -1,9 +1,16 @@
 import fs from 'fs';
 import path from 'path';
+import { getCacheDir } from './cacheDir.js';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache', 'tafsir-saadi');
+export type TafsirEditionId =
+  | 'saadi-ar'
+  | 'ibn-kathir-ar'
+  | 'ibn-kathir-en'
+  | 'khulasa-ar'
+  | 'khulasa-en';
 
-export interface TafsirSadiResult {
+export interface TafsirEntryResult {
+  edition: TafsirEditionId;
   ayahKey: string;
   surah: number;
   ayah: number;
@@ -12,16 +19,66 @@ export interface TafsirSadiResult {
   bookTitle: string;
   author: string;
   sourceLabel: string;
-  tashkeelPolicy: string;
+  language: 'ar' | 'en';
+  tashkeelPolicy?: string;
 }
 
-const memCache = new Map<string, TafsirSadiResult>();
+export type TafsirSadiResult = TafsirEntryResult;
 
-function ensureCacheDir(): void {
-  if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
+const EDITION_META: Record<
+  TafsirEditionId,
+  {
+    bookTitle: string;
+    author: string;
+    sourceLabel: string;
+    language: 'ar' | 'en';
+    spa5kSlug: string;
+    quranComId?: number;
+    tafsirAppSlug?: string;
   }
-}
+> = {
+  'saadi-ar': {
+    bookTitle: 'تيسير الكريم الرحمن في تفسير كلام المنان (تفسير السعدي)',
+    author: 'الشيخ عبد الرحمن بن ناصر السعدي (ت ١٣٧٦ هـ)',
+    sourceLabel: 'مركز تفسير / Tafsir as-Sa‘dī (Arabic)',
+    language: 'ar',
+    spa5kSlug: 'ar-tafsir-as-saadi',
+    quranComId: 91,
+    tafsirAppSlug: 'saadi',
+  },
+  'ibn-kathir-ar': {
+    bookTitle: 'تفسير القرآن العظيم (تفسير ابن كثير)',
+    author: 'الحافظ عماد الدين إسماعيل بن كثير (ت ٧٧٤ هـ)',
+    sourceLabel: 'Tafsīr Ibn Kathīr (Arabic)',
+    language: 'ar',
+    spa5kSlug: 'ar-tafsir-ibn-kathir',
+    quranComId: 14,
+  },
+  'ibn-kathir-en': {
+    bookTitle: 'Tafsīr Ibn Kathīr (Abridged — Darussalam)',
+    author: 'Ḥāfiẓ Ibn Kathīr · Ed. Shaykh Ṣafī-ur-Raḥmān al-Mubārakpūrī',
+    sourceLabel: 'Darussalam Scholarly Translation (Quran.com #169)',
+    language: 'en',
+    spa5kSlug: 'en-tafisr-ibn-kathir',
+    quranComId: 169,
+  },
+  'khulasa-ar': {
+    bookTitle: 'المختصر في تفسير القرآن الكريم (الخلاصة)',
+    author: 'مركز تفسير للدراسات القرآنية',
+    sourceLabel: 'المختصر في التفسير · Markaz Tafsir',
+    language: 'ar',
+    spa5kSlug: 'ar-tafsir-al-mukhtasar',
+  },
+  'khulasa-en': {
+    bookTitle: 'Al-Mukhtaṣar fī Tafsīr al-Qur’ān (Abridged Explanation)',
+    author: 'Markaz Tafsīr Center for Qur’ānic Studies',
+    sourceLabel: 'Al-Mukhtaṣar Official English Edition',
+    language: 'en',
+    spa5kSlug: 'en-tafsir-al-mukhtasar',
+  },
+};
+
+const memCache = new Map<string, TafsirEntryResult>();
 
 function decodeHtmlEntities(str: string): string {
   return str
@@ -33,245 +90,131 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#39;/g, "'");
 }
 
-function cleanTafsirAppText(raw: string): string {
+function cleanTafsirHtml(raw: string): string {
   return decodeHtmlEntities(raw)
     .replace(/\r\n/g, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n\n')
+    .replace(/<h[1-6][^>]*>/gi, '\n')
+    .replace(/<\/h[1-6]>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-function cleanQuranComHtml(html: string): string {
-  return decodeHtmlEntities(html)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
-    .replace(/<p[^>]*>/gi, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+export function isValidTafsirEdition(val: string): val is TafsirEditionId {
+  return val in EDITION_META;
 }
 
-export async function getSadiTafsir(surah: number, ayah: number): Promise<TafsirSadiResult> {
+export async function getTafsirByEdition(
+  edition: TafsirEditionId,
+  surah: number,
+  ayah: number
+): Promise<TafsirEntryResult> {
   const ayahKey = `${surah}:${ayah}`;
-  const cachedMem = memCache.get(ayahKey);
+  const cacheKey = `${edition}:${ayahKey}`;
+  const cachedMem = memCache.get(cacheKey);
   if (cachedMem) return cachedMem;
 
-  ensureCacheDir();
-  const cacheFile = path.join(CACHE_DIR, `${surah}-${ayah}.json`);
+  const cacheFile = path.join(getCacheDir(`tafsir-${edition}`), `${surah}-${ayah}.json`);
   if (fs.existsSync(cacheFile)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as TafsirSadiResult;
+      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as TafsirEntryResult;
       if (parsed && parsed.tafsirText) {
-        memCache.set(ayahKey, parsed);
+        memCache.set(cacheKey, parsed);
         return parsed;
       }
     } catch {
-      // Re-fetch if corrupted
+      // Re-fetch on corrupt cache
     }
   }
 
+  const meta = EDITION_META[edition];
   let ayahText = '';
   let tafsirText = '';
-  let sourceLabel = 'مركز تفسير للدراسات القرآنية (tafsir.app)';
+  let sourceLabel = meta.sourceLabel;
 
-  // 1. Primary authentic scholarly source: tafsir.app (Markaz Tafsir)
-  try {
-    const res = await fetch(
-      `https://tafsir.app/get.php?src=saadi&s=${encodeURIComponent(String(surah))}&a=${encodeURIComponent(String(ayah))}`,
-      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12000) }
-    );
-    if (res.ok) {
-      const json = (await res.json()) as { ayah?: string; data?: string };
-      if (json?.data && json.data.trim().length > 0) {
-        ayahText = cleanTafsirAppText(json.ayah || '');
-        tafsirText = cleanTafsirAppText(json.data);
+  // 1. If tafsir.app authentic source is configured (e.g., Tafsir as-Sa'di AR)
+  if (meta.tafsirAppSlug) {
+    try {
+      const res = await fetch(
+        `https://tafsir.app/get.php?src=${meta.tafsirAppSlug}&s=${encodeURIComponent(String(surah))}&a=${encodeURIComponent(String(ayah))}`,
+        { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { ayah?: string; data?: string };
+        if (json?.data && json.data.trim().length > 0) {
+          ayahText = cleanTafsirHtml(json.ayah || '');
+          tafsirText = cleanTafsirHtml(json.data);
+        }
       }
+    } catch {
+      // Fall through to spa5k / Quran.com below
     }
-  } catch {
-    // Fall back to Quran.com #91 below
   }
 
-  // 2. Verified fallback source: Quran.com v4 Tafsir #91 (Tafseer Al-Saddi)
-  if (!tafsirText) {
+  // 2. Primary reliable CDN scholarly JSON: spa5k/tafsir_api (verified Ibn Kathir, Sa'di, Al-Mukhtasar AR/EN)
+  if (!tafsirText && meta.spa5kSlug) {
+    try {
+      const spaUrl = `https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@main/tafsir/${meta.spa5kSlug}/${surah}/${ayah}.json`;
+      const sRes = await fetch(spaUrl, { signal: AbortSignal.timeout(10000) });
+      if (sRes.ok) {
+        const sJson = (await sRes.json()) as { text?: string };
+        if (sJson?.text && sJson.text.trim().length > 0) {
+          tafsirText = cleanTafsirHtml(sJson.text);
+        }
+      }
+    } catch {
+      // Fall through to Quran.com v4 below
+    }
+  }
+
+  // 3. Quran.com v4 API fallback if available
+  if (!tafsirText && meta.quranComId) {
     const qRes = await fetch(
-      `https://api.quran.com/api/v4/tafsirs/91/by_ayah/${encodeURIComponent(ayahKey)}`,
+      `https://api.quran.com/api/v4/tafsirs/${meta.quranComId}/by_ayah/${encodeURIComponent(ayahKey)}`,
       { signal: AbortSignal.timeout(12000) }
     );
-    if (!qRes.ok) {
-      throw new Error(`Failed to fetch Tafsir as-Sa'di for ${ayahKey}: ${qRes.status}`);
+    if (qRes.ok) {
+      const qJson = (await qRes.json()) as { tafsir?: { text?: string } };
+      const rawHtml = qJson?.tafsir?.text || '';
+      if (rawHtml.trim()) {
+        tafsirText = cleanTafsirHtml(rawHtml);
+      }
     }
-    const qJson = (await qRes.json()) as { tafsir?: { text?: string } };
-    const rawHtml = qJson?.tafsir?.text || '';
-    if (!rawHtml.trim()) {
-      throw new Error(`Empty Tafsir as-Sa'di response for ${ayahKey}`);
-    }
-    tafsirText = cleanQuranComHtml(rawHtml);
-    sourceLabel = 'مؤسسة القرآن الكريم (Quran.com Tafsir #91)';
   }
 
-  const result: TafsirSadiResult = {
+  if (!tafsirText) {
+    throw new Error(`No authentic text returned for ${edition} on ${ayahKey}`);
+  }
+
+  const result: TafsirEntryResult = {
+    edition,
     ayahKey,
     surah,
     ayah,
     ayahText,
     tafsirText,
-    bookTitle: 'تيسير الكريم الرحمن في تفسير كلام المنان (تفسير السعدي)',
-    author: 'الشيخ عبد الرحمن بن ناصر السعدي (ت ١٣٧٦ هـ)',
+    bookTitle: meta.bookTitle,
+    author: meta.author,
     sourceLabel,
+    language: meta.language,
     tashkeelPolicy:
-      'النص العلمي المعتمد كما نشره مركز تفسير للدراسات القرآنية: الآيات القرآنية مضبوطة بالشكل الكامل، مع ضبط الكلمات المحتملة للالتباس دون توليد تشكيل آلي.',
+      edition === 'saadi-ar'
+        ? 'النص العلمي المعتمد كما نشره مركز تفسير للدراسات القرآنية.'
+        : undefined,
   };
 
-  memCache.set(ayahKey, result);
+  memCache.set(cacheKey, result);
   try {
     fs.writeFileSync(cacheFile, JSON.stringify(result, null, 2), 'utf-8');
   } catch {
-    // Ignore disk cache write errors in read-only scenarios
+    // Ignore disk cache write errors in read-only environments
   }
 
   return result;
 }
 
-export interface TafsirSadiEnglishResult {
-  ayahKey: string;
-  surah: number;
-  ayah: number;
-  ayahText: string;
-  tafsirText: string;
-  bookTitle: string;
-  author: string;
-  translator: string;
+export async function getSadiTafsir(surah: number, ayah: number): Promise<TafsirEntryResult> {
+  return getTafsirByEdition('saadi-ar', surah, ayah);
 }
-
-const enMemCache = new Map<string, TafsirSadiEnglishResult>();
-const EN_CACHE_DIR = path.resolve(process.cwd(), '.cache', 'tafsir-saadi-en');
-
-async function translateParagraphToEnglish(arText: string): Promise<string> {
-  if (!arText.trim()) return '';
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=ar&tl=en&dt=t&q=${encodeURIComponent(
-    arText.slice(0, 1800)
-  )}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-  if (!res.ok) throw new Error(`Translation HTTP ${res.status}`);
-  const data = (await res.json()) as Array<Array<[string, string]>>;
-  if (!Array.isArray(data?.[0])) throw new Error('Invalid translation response');
-  return data[0]
-    .map((seg) => seg[0] || '')
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-export async function getSadiTafsirEnglish(
-  surah: number,
-  ayah: number
-): Promise<TafsirSadiEnglishResult> {
-  const ayahKey = `${surah}:${ayah}`;
-  const cached = enMemCache.get(ayahKey);
-  if (cached) return cached;
-
-  if (!fs.existsSync(EN_CACHE_DIR)) {
-    fs.mkdirSync(EN_CACHE_DIR, { recursive: true });
-  }
-  const cacheFile = path.join(EN_CACHE_DIR, `${surah}-${ayah}.json`);
-  if (fs.existsSync(cacheFile)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as TafsirSadiEnglishResult;
-      if (parsed && parsed.tafsirText) {
-        enMemCache.set(ayahKey, parsed);
-        return parsed;
-      }
-    } catch {
-      // Refetch if corrupted
-    }
-  }
-
-  const arabicTafsir = await getSadiTafsir(surah, ayah);
-  let englishText = '';
-
-  // Split into clean paragraphs under 1600 chars each and translate faithfully
-  const rawParagraphs = arabicTafsir.tafsirText
-    .split(/\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  try {
-    if (process.env.GEMINI_API_KEY) {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const resp = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: `Translate the following authentic Arabic Tafsir as-Sa'di (Tayseer al-Kareem ar-Rahmaan) commentary for Quran ${ayahKey} faithfully and clearly into scholarly English (in the clear, direct style of Nasiruddin al-Khattab / IIPH). Return only the English translation without extra preamble:\n\n${arabicTafsir.tafsirText}`,
-      });
-      if (resp.text && resp.text.trim()) {
-        englishText = resp.text.trim();
-      }
-    }
-  } catch {
-    // Fall back to paragraph translation below
-  }
-
-  if (!englishText) {
-    try {
-      const chunks: string[] = [];
-      for (const p of rawParagraphs) {
-        if (p.length <= 1600) {
-          chunks.push(p);
-        } else {
-          // Split long paragraph on Arabic punctuation/spaces
-          let rest = p;
-          while (rest.length > 1600) {
-            let cut = rest.lastIndexOf('،', 1600);
-            if (cut < 400) cut = rest.lastIndexOf(' ', 1600);
-            if (cut < 200) cut = 1600;
-            chunks.push(rest.slice(0, cut + 1).trim());
-            rest = rest.slice(cut + 1).trim();
-          }
-          if (rest) chunks.push(rest);
-        }
-      }
-      const translatedChunks = await Promise.all(chunks.map((c) => translateParagraphToEnglish(c)));
-      englishText = translatedChunks.filter(Boolean).join('\n\n');
-    } catch {
-      // Fallback to Quran.com English Tafsir (Ibn Kathir #169) if translation endpoint unreachable
-      try {
-        const r2 = await fetch(`https://api.quran.com/api/v4/tafsirs/169/by_ayah/${ayahKey}`, {
-          signal: AbortSignal.timeout(12000),
-        });
-        if (r2.ok) {
-          const d2 = (await r2.json()) as { tafsir?: { text?: string } };
-          if (d2?.tafsir?.text) {
-            englishText = cleanQuranComHtml(d2.tafsir.text);
-          }
-        }
-      } catch {
-        englishText = '';
-      }
-    }
-  }
-
-  const result: TafsirSadiEnglishResult = {
-    ayahKey,
-    surah,
-    ayah,
-    ayahText: arabicTafsir.ayahText,
-    tafsirText: englishText || 'English translation of Tafsir as-Sa\'di could not be loaded for this ayah.',
-    bookTitle: "Taysīr al-Karīm ar-Raḥmān (Tafsīr as-Sa'dī)",
-    author: "Shaykh 'Abdur-Raḥmān Nāṣir as-Sa'dī",
-    translator: 'English Translation of Tafsir as-Sa\'di',
-  };
-
-  if (englishText) {
-    enMemCache.set(ayahKey, result);
-    try {
-      fs.writeFileSync(cacheFile, JSON.stringify(result, null, 2), 'utf-8');
-    } catch {
-      // Ignore write error
-    }
-  }
-
-  return result;
-}
-
