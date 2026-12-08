@@ -1527,3 +1527,411 @@ export async function getCoverageSummary() {
     irabCoveredAyahs: store.irabByAyah.size,
   };
 }
+
+const ARABIC_TO_BUCKWALTER_MAP: Record<string, string> = {
+  'ا': 'A',
+  'أ': 'A',
+  'إ': 'A',
+  'آ': 'A',
+  'ٱ': 'A',
+  'ء': 'A',
+  'ؤ': 'A',
+  'ئ': 'A',
+  'ب': 'b',
+  'ت': 't',
+  'ث': 'v',
+  'ج': 'j',
+  'ح': 'H',
+  'خ': 'x',
+  'د': 'd',
+  'ذ': '*',
+  'ر': 'r',
+  'ز': 'z',
+  'س': 's',
+  'ش': '$',
+  'ص': 'S',
+  'ض': 'D',
+  'ط': 'T',
+  'ظ': 'Z',
+  'ع': 'E',
+  'غ': 'g',
+  'ف': 'f',
+  'ق': 'q',
+  'ك': 'k',
+  'ل': 'l',
+  'م': 'm',
+  'ن': 'n',
+  'ه': 'h',
+  'ة': 'h',
+  'و': 'w',
+  'ي': 'y',
+  'ى': 'y',
+};
+
+export function arabicRootToBuckwalter(rootArabic: string): string {
+  const cleaned = rootArabic.replace(/[\s\u0640\u064B-\u065F\u0670]/g, '');
+  let out = '';
+  for (const ch of cleaned) {
+    out += ARABIC_TO_BUCKWALTER_MAP[ch] || '';
+  }
+  return out;
+}
+
+export interface WordRootOccurrence {
+  location: string;
+  surah: number;
+  ayah: number;
+  wordIndex: number;
+  transliteration?: string;
+  translation: string;
+  beforeArabic: string;
+  targetArabic: string;
+  afterArabic: string;
+}
+
+export interface WordRootSection {
+  heading: string;
+  formLabel: string;
+  meaning?: string;
+  occurrences: WordRootOccurrence[];
+}
+
+export interface WordRootConcordancePayload {
+  surah: number;
+  ayah: number;
+  wordIndex: number;
+  location: string;
+  arabicWord: string;
+  rootArabic: string | null;
+  buckwalterRoot: string | null;
+  lemmaArabic?: string | null;
+  posLabel?: string;
+  posArabic?: string;
+  grammarSummaryEn?: string;
+  grammarSummaryAr?: string;
+  summary: string;
+  derivedForms: string[];
+  totalOccurrences: number;
+  sections: WordRootSection[];
+  source: 'corpus-dictionary' | 'local-morphology' | 'no-root';
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseSectionHeadingParts(heading: string): { formLabel: string; meaning?: string } {
+  const dashIdx = heading.indexOf(' -');
+  if (dashIdx >= 0) {
+    return {
+      formLabel: heading.slice(0, dashIdx).trim(),
+      meaning: heading.slice(dashIdx + 2).replace(/^-+/, '').trim() || undefined,
+    };
+  }
+  return { formLabel: heading.trim() };
+}
+
+function parseQacDictionaryHtml(html: string): {
+  summary: string;
+  derivedForms: string[];
+  sections: WordRootSection[];
+  totalOccurrences: number;
+} | null {
+  const dsmMatch = html.match(/<p class="dsm">([\s\S]*?)<\/p>/i);
+  if (!dsmMatch) return null;
+
+  const summary = stripTags(dsmMatch[1]);
+  const derivedForms: string[] = [];
+  const alsoMatch = html.match(/<ul class="also">([\s\S]*?)<\/ul>/i);
+  if (alsoMatch) {
+    const liRegex = /<li>([\s\S]*?)<\/li>/gi;
+    let liMatch: RegExpExecArray | null;
+    while ((liMatch = liRegex.exec(alsoMatch[1])) !== null) {
+      const txt = stripTags(liMatch[1]);
+      if (txt) derivedForms.push(txt);
+    }
+  }
+
+  const sections: WordRootSection[] = [];
+  let currentSection: WordRootSection | null = null;
+  const blockRegex = /<h4 class="dxe">([\s\S]*?)<\/h4>|<table class="taf"[^>]*>([\s\S]*?)<\/table>/gi;
+  let bMatch: RegExpExecArray | null;
+
+  while ((bMatch = blockRegex.exec(html)) !== null) {
+    if (bMatch[1] !== undefined) {
+      const heading = stripTags(bMatch[1]);
+      const { formLabel, meaning } = parseSectionHeadingParts(heading);
+      currentSection = {
+        heading,
+        formLabel,
+        meaning,
+        occurrences: [],
+      };
+      sections.push(currentSection);
+    } else if (bMatch[2] !== undefined) {
+      if (!currentSection) {
+        currentSection = {
+          heading: 'Occurrences',
+          formLabel: 'Occurrences',
+          occurrences: [],
+        };
+        sections.push(currentSection);
+      }
+
+      const rowRegex =
+        /<tr>\s*<td class="c1">([\s\S]*?)<\/td>\s*<td class="c2">([\s\S]*?)<\/td>\s*<td class="c3">([\s\S]*?)<\/td>\s*<\/tr>/gi;
+      let rMatch: RegExpExecArray | null;
+      while ((rMatch = rowRegex.exec(bMatch[2])) !== null) {
+        const c1 = rMatch[1];
+        const c2 = rMatch[2];
+        const c3 = rMatch[3];
+
+        const locMatch = c1.match(/\((\d+):(\d+):(\d+)\)/);
+        if (!locMatch) continue;
+        const surah = Number(locMatch[1]);
+        const ayah = Number(locMatch[2]);
+        const wordIndex = Number(locMatch[3]);
+        const translitMatch = c1.match(/<i class="ab">([\s\S]*?)<\/i>/i);
+        const transliteration = translitMatch ? stripTags(translitMatch[1]) : undefined;
+        const translation = stripTags(c2);
+
+        const targetMatch = c3.match(/<span class="auu">([\s\S]*?)<\/span>/i);
+        let beforeArabic = '';
+        let targetArabic = '';
+        let afterArabic = '';
+        if (targetMatch && targetMatch.index !== undefined) {
+          beforeArabic = stripTags(c3.slice(0, targetMatch.index));
+          targetArabic = stripTags(targetMatch[1]);
+          afterArabic = stripTags(c3.slice(targetMatch.index + targetMatch[0].length));
+        } else {
+          targetArabic = stripTags(c3);
+        }
+
+        currentSection.occurrences.push({
+          location: `${surah}:${ayah}:${wordIndex}`,
+          surah,
+          ayah,
+          wordIndex,
+          transliteration,
+          translation,
+          beforeArabic,
+          targetArabic,
+          afterArabic,
+        });
+      }
+    }
+  }
+
+  const totalOccurrences = sections.reduce((sum, sec) => sum + sec.occurrences.length, 0);
+  if (sections.length === 0) return null;
+
+  return { summary, derivedForms, sections, totalOccurrences };
+}
+
+async function fetchCachedQacDictionary(bwRoot: string) {
+  if (!bwRoot) return null;
+  const rootDictDir = path.join(getCacheDir(), 'root-dict');
+  if (!fs.existsSync(rootDictDir)) {
+    fs.mkdirSync(rootDictDir, { recursive: true });
+  }
+  const safeName = encodeURIComponent(bwRoot).replace(/%/g, '_');
+  const cacheFile = path.join(rootDictDir, `${safeName}.json`);
+  if (fs.existsSync(cacheFile)) {
+    try {
+      return JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as {
+        summary: string;
+        derivedForms: string[];
+        sections: WordRootSection[];
+        totalOccurrences: number;
+      };
+    } catch {
+      // re-fetch if corrupted
+    }
+  }
+
+  try {
+    const res = await fetch(
+      `https://corpus.quran.com/qurandictionary.jsp?q=${encodeURIComponent(bwRoot)}`,
+      { signal: AbortSignal.timeout(12000) }
+    );
+    if (!res.ok) return null;
+    const html = await res.text();
+    const parsed = parseQacDictionaryHtml(html);
+    if (!parsed) return null;
+    try {
+      fs.writeFileSync(cacheFile, JSON.stringify(parsed), 'utf-8');
+    } catch {
+      // ignore disk write issues
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function buildLocalRootConcordance(rootArabic: string): {
+  summary: string;
+  derivedForms: string[];
+  sections: WordRootSection[];
+  totalOccurrences: number;
+} {
+  const needle = `ROOT:${rootArabic}`;
+  const sectionMap = new Map<string, WordRootOccurrence[]>();
+  const seenWords = new Set<string>();
+
+  for (const [ayahKey, lines] of store.rawMorphByAyah.entries()) {
+    let hasMatch = false;
+    for (const l of lines) {
+      if (l.includes(needle)) {
+        hasMatch = true;
+        break;
+      }
+    }
+    if (!hasMatch) continue;
+
+    const words = parseAyahMorphologyOnDemand(ayahKey);
+    for (let idx = 0; idx < words.length; idx++) {
+      const w = words[idx];
+      if (w.root !== rootArabic) continue;
+      if (seenWords.has(w.location)) continue;
+      seenWords.add(w.location);
+
+      const stem = w.segments.find((s) => s.role === 'STEM') || w.segments[0];
+      const formTag = stem?.verbForm ? `${w.primaryPosLabel} (Form ${stem.verbForm})` : w.primaryPosLabel;
+      const beforeWords = words.slice(Math.max(0, idx - 3), idx).map((x) => x.arabicFull).join(' ');
+      const afterWords = words.slice(idx + 1, idx + 4).map((x) => x.arabicFull).join(' ');
+
+      const occ: WordRootOccurrence = {
+        location: w.location,
+        surah: w.surah,
+        ayah: w.ayah,
+        wordIndex: w.wordIndex,
+        translation: stem?.englishDescription || w.primaryPosLabel,
+        beforeArabic: beforeWords,
+        targetArabic: w.arabicFull,
+        afterArabic: afterWords,
+      };
+
+      const bucket = sectionMap.get(formTag);
+      if (bucket) bucket.push(occ);
+      else sectionMap.set(formTag, [occ]);
+    }
+  }
+
+  const sections: WordRootSection[] = [];
+  const derivedForms: string[] = [];
+  for (const [formLabel, occurrences] of sectionMap.entries()) {
+    sections.push({
+      heading: formLabel,
+      formLabel,
+      occurrences,
+    });
+    derivedForms.push(`${occurrences.length}× as ${formLabel}`);
+  }
+
+  const totalOccurrences = seenWords.size;
+  const rootSpaced = rootArabic.split('').join(' ');
+  return {
+    summary: `The root (${rootSpaced}) appears ${totalOccurrences} times across the Quran in ${sections.length} morphological form(s).`,
+    derivedForms,
+    sections,
+    totalOccurrences,
+  };
+}
+
+export async function getWordRootConcordance(
+  surah: number,
+  ayah: number,
+  wordIndex: number,
+  rootOverride?: string
+): Promise<WordRootConcordancePayload> {
+  await ensureQuranLinguisticsLoaded();
+  const ayahKey = `${surah}:${ayah}`;
+  const words = parseAyahMorphologyOnDemand(ayahKey);
+  const clickedWord = words.find((w) => w.wordIndex === wordIndex) || words[wordIndex - 1];
+  const stemSeg = clickedWord?.segments.find((s) => s.role === 'STEM') || clickedWord?.segments[0];
+
+  const rootArabic = (rootOverride?.trim() || clickedWord?.root || null) as string | null;
+  const bwRoot = rootArabic ? arabicRootToBuckwalter(rootArabic) : null;
+
+  if (!rootArabic) {
+    return {
+      surah,
+      ayah,
+      wordIndex,
+      location: clickedWord?.location || `${surah}:${ayah}:${wordIndex}`,
+      arabicWord: clickedWord?.arabicFull || '',
+      rootArabic: null,
+      buckwalterRoot: null,
+      lemmaArabic: clickedWord?.lemma || null,
+      posLabel: clickedWord?.primaryPosLabel,
+      posArabic: stemSeg?.posArabic,
+      grammarSummaryEn: stemSeg?.englishDescription,
+      grammarSummaryAr: clickedWord?.corpusArabicLine,
+      summary: 'Particles, pronouns, and invariable function words do not derive from a triliteral/quadriliteral Arabic root.',
+      derivedForms: [],
+      totalOccurrences: 0,
+      sections: [],
+      source: 'no-root',
+    };
+  }
+
+  const qacData = bwRoot ? await fetchCachedQacDictionary(bwRoot) : null;
+  if (qacData) {
+    return {
+      surah,
+      ayah,
+      wordIndex,
+      location: clickedWord?.location || `${surah}:${ayah}:${wordIndex}`,
+      arabicWord: clickedWord?.arabicFull || '',
+      rootArabic,
+      buckwalterRoot: bwRoot,
+      lemmaArabic: clickedWord?.lemma || null,
+      posLabel: clickedWord?.primaryPosLabel,
+      posArabic: stemSeg?.posArabic,
+      grammarSummaryEn: stemSeg?.englishDescription,
+      grammarSummaryAr: clickedWord?.corpusArabicLine,
+      summary: qacData.summary,
+      derivedForms: qacData.derivedForms,
+      totalOccurrences: qacData.totalOccurrences,
+      sections: qacData.sections,
+      source: 'corpus-dictionary',
+    };
+  }
+
+  const localData = buildLocalRootConcordance(rootArabic);
+  return {
+    surah,
+    ayah,
+    wordIndex,
+    location: clickedWord?.location || `${surah}:${ayah}:${wordIndex}`,
+    arabicWord: clickedWord?.arabicFull || '',
+    rootArabic,
+    buckwalterRoot: bwRoot,
+    lemmaArabic: clickedWord?.lemma || null,
+    posLabel: clickedWord?.primaryPosLabel,
+    posArabic: stemSeg?.posArabic,
+    grammarSummaryEn: stemSeg?.englishDescription,
+    grammarSummaryAr: clickedWord?.corpusArabicLine,
+    summary: localData.summary,
+    derivedForms: localData.derivedForms,
+    totalOccurrences: localData.totalOccurrences,
+    sections: localData.sections,
+    source: 'local-morphology',
+  };
+}
+

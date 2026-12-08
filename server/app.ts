@@ -1,11 +1,13 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { GoogleGenAI, Type } from '@google/genai';
 import { getCacheDir } from './cacheDir.js';
 import {
   ensureQuranLinguisticsLoaded,
   getAyahLinguistics,
   getCoverageSummary,
+  getWordRootConcordance,
 } from './quranData.js';
 import { getRecitersCatalog, getSurahAyahTimings } from './recitersData.js';
 import { getSadiTafsir, getTafsirByEdition, isValidTafsirEdition } from './tafsirData.js';
@@ -55,7 +57,7 @@ async function fetchQuranComJson(url: string): Promise<any> {
 
 export function createApp(): express.Express {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -266,6 +268,159 @@ export function createApp(): express.Express {
       res.json(summary);
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to read coverage summary' });
+    }
+  });
+
+  app.get('/api/linguistics/word-root', async (req, res) => {
+    const surah = Number(req.query.surah || 1);
+    const ayah = Number(req.query.ayah || 1);
+    const word = Number(req.query.word || 1);
+    const rootOverride = typeof req.query.root === 'string' ? req.query.root : undefined;
+
+    if (!Number.isInteger(surah) || surah < 1 || surah > 114 || !Number.isInteger(ayah) || ayah < 1) {
+      res.status(400).json({ error: 'Invalid surah or ayah coordinate' });
+      return;
+    }
+
+    try {
+      const [rootData, quranVerseRes] = await Promise.all([
+        getWordRootConcordance(surah, ayah, word, rootOverride),
+        fetchQuranComJson(
+          `https://api.quran.com/api/v4/verses/by_key/${surah}:${ayah}?words=true&word_fields=text_uthmani,location`
+        ).catch(() => null),
+      ]);
+
+      let wbwTranslation = '';
+      let transliteration = '';
+      let wordAudioUrl: string | null = null;
+      const rawWords = quranVerseRes?.verse?.words;
+      if (Array.isArray(rawWords)) {
+        let spokenPos = 0;
+        for (const w of rawWords) {
+          if (w.char_type_name === 'word') {
+            spokenPos++;
+            if (spokenPos === word) {
+              wbwTranslation = w.translation?.text || '';
+              transliteration = w.transliteration?.text || '';
+              const sPad = String(surah).padStart(3, '0');
+              const aPad = String(ayah).padStart(3, '0');
+              const wPad = String(spokenPos).padStart(3, '0');
+              wordAudioUrl = `https://audio.qurancdn.com/wbw/${sPad}_${aPad}_${wPad}.mp3`;
+              break;
+            }
+          }
+        }
+      }
+
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json({
+        ...rootData,
+        wbwTranslation,
+        transliteration,
+        wordAudioUrl,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to compute word root concordance' });
+    }
+  });
+
+  app.post('/api/tarteel/verify', async (req, res) => {
+    const { audioBase64, mimeType, expectedWords, ayahKey } = req.body || {};
+    if (!Array.isArray(expectedWords) || expectedWords.length === 0) {
+      res.status(400).json({ error: 'expectedWords array is required' });
+      return;
+    }
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      res.status(400).json({ error: 'Recorded audioBase64 payload is required' });
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'Server audio AI verification is not configured (GEMINI_API_KEY missing). Use Live Mic Word Tracking in the browser or configure GEMINI_API_KEY.',
+      });
+      return;
+    }
+
+    try {
+      const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      const safeMime =
+        typeof mimeType === 'string' && mimeType.startsWith('audio/')
+          ? mimeType.split(';')[0]
+          : 'audio/webm';
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const indexedList = expectedWords
+        .map((w: string, i: number) => `${i + 1}: ${w}`)
+        .join(' | ');
+
+      const prompt = [
+        `Listen carefully to this Quranic Arabic recitation of Ayah ${ayahKey || ''}.`,
+        `Expected words (1-indexed): ${indexedList}`,
+        `1. Transcribe the exact Arabic words heard in the audio.`,
+        `2. Compare against each expected word (ignoring minor pause marks, checking actual letters/harakat).`,
+        `3. Identify matched 1-based word indices, missed 1-based word indices, and any substituted/mispronounced words.`,
+        `4. Compute accuracyPct (0-100) and give brief constructive Hifz feedback.`,
+      ].join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            inlineData: {
+              mimeType: safeMime,
+              data: cleanBase64,
+            },
+          },
+          { text: prompt },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              transcript: { type: Type.STRING },
+              matchedWordIndices: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+              missedWordIndices: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+              mistakenWords: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    wordIndex: { type: Type.INTEGER },
+                    expected: { type: Type.STRING },
+                    heard: { type: Type.STRING },
+                    note: { type: Type.STRING },
+                  },
+                },
+              },
+              feedback: { type: Type.STRING },
+              accuracyPct: { type: Type.NUMBER },
+            },
+            required: [
+              'transcript',
+              'matchedWordIndices',
+              'missedWordIndices',
+              'mistakenWords',
+              'feedback',
+              'accuracyPct',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}');
+      res.json(parsed);
+    } catch (err: any) {
+      res.status(502).json({
+        error: err?.message || 'Failed to verify recitation audio',
+      });
     }
   });
 

@@ -258,3 +258,92 @@ export interface TafsirSadiResponse {
   tashkeelPolicy?: string;
 }
 
+export interface WordRootOccurrence {
+  location: string;
+  surah: number;
+  ayah: number;
+  wordIndex: number;
+  transliteration?: string;
+  translation: string;
+  beforeArabic: string;
+  targetArabic: string;
+  afterArabic: string;
+}
+
+export interface WordRootSection {
+  heading: string;
+  formLabel: string;
+  meaning?: string;
+  occurrences: WordRootOccurrence[];
+}
+
+export interface WordRootConcordanceResponse {
+  surah: number;
+  ayah: number;
+  wordIndex: number;
+  location: string;
+  arabicWord: string;
+  rootArabic: string | null;
+  buckwalterRoot: string | null;
+  lemmaArabic?: string | null;
+  posLabel?: string;
+  posArabic?: string;
+  grammarSummaryEn?: string;
+  grammarSummaryAr?: string;
+  wbwTranslation?: string;
+  transliteration?: string;
+  wordAudioUrl?: string | null;
+  summary: string;
+  derivedForms: string[];
+  totalOccurrences: number;
+  sections: WordRootSection[];
+  source: 'corpus-dictionary' | 'local-morphology' | 'no-root';
+}
+
+export interface TarteelVerifyResponse {
+  transcript: string;
+  matchedWordIndices: number[];
+  missedWordIndices: number[];
+  mistakenWords: Array<{ wordIndex: number; expected: string; heard: string; note?: string }>;
+  feedback: string;
+  accuracyPct: number;
+}
+
+export interface CustomVoiceMapping {
+  id: string;
+  label: string;
+  surah: number;
+  ayah: number;
+  wordStart: number | null; // null => full ayah
+  wordEnd: number | null;
+  arabicSnippet: string;
+  audioBlobId: string;
+  durationSec: number;
+  createdAt: string;
+}
+
+export interface DividedAyahPart {
+  id: string;
+  label: string;
+  wordStart: number;
+  wordEnd: number;
+  arabicSnippet: string;
+  startSec: number;
+  endSec: number;
+  repeatCount: number | 'inf';
+  useVoiceMappingId?: string;
+}
+
+export interface DividedAyahPreset {
+  id: string;
+  name: string;
+  surah: number;
+  ayah: number;
+  reciterId: string;
+  customAudioId?: string;
+  orderMode: 'sequential' | 'cumulative' | 'single';
+  loopCount: number | 'inf';
+  parts: DividedAyahPart[];
+  updatedAt: string;
+}
+

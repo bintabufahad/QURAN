@@ -3,15 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Chapter, CustomAudioSource, CustomRecitationConfig, ReciterProfile } from './types/quran';
+import {
+  Chapter,
+  CustomAudioSource,
+  CustomRecitationConfig,
+  CustomVoiceMapping,
+  ReciterProfile,
+} from './types/quran';
 import { MushafDashboard, DashboardLayoutMode } from './components/MushafDashboard';
 import { RecitationBuilder } from './components/RecitationBuilder';
 import { RecitationPlayerBar } from './components/RecitationPlayerBar';
 import { ResearchMatrixView } from './components/ResearchMatrixView';
+import { AudioDivisionView } from './components/AudioDivisionView';
 import { PistachioParticles } from './components/PistachioParticles';
 import { loadCustomAudioMeta } from './utils/customAudioStore';
+import { loadVoiceMappings } from './utils/audioDivisionStore';
 
-type ActiveView = 'dashboard' | 'recitation-builder' | 'sources';
+type ActiveView = 'dashboard' | 'recitation-builder' | 'audio-division' | 'sources';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
@@ -21,6 +29,10 @@ export default function App() {
   const [customAudioSources, setCustomAudioSources] = useState<CustomAudioSource[]>(() =>
     loadCustomAudioMeta()
   );
+  const [voiceMappings, setVoiceMappings] = useState<CustomVoiceMapping[]>(() =>
+    loadVoiceMappings()
+  );
+  const [divisionSeedAyahKey, setDivisionSeedAyahKey] = useState<string>('1:1');
   const [activeRecitationConfig, setActiveRecitationConfig] =
     useState<CustomRecitationConfig | null>(null);
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(0);
@@ -36,14 +48,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onResize = () => {
+    const syncViewportIfNotEditing = () => {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
+        return;
+      }
       setViewport({
         width: window.innerWidth,
         height: window.innerHeight,
       });
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const onFocusOut = () => {
+      window.setTimeout(syncViewportIfNotEditing, 180);
+    };
+    window.addEventListener('resize', syncViewportIfNotEditing);
+    window.addEventListener('focusout', onFocusOut);
+    return () => {
+      window.removeEventListener('resize', syncViewportIfNotEditing);
+      window.removeEventListener('focusout', onFocusOut);
+    };
   }, []);
 
   const effectiveLayout: DashboardLayoutMode = useMemo(() => {
@@ -125,7 +148,7 @@ export default function App() {
               بيان المصحف · Bayan Al-Mushaf
             </button>
 
-            <nav className="flex items-center gap-2 sm:gap-3 text-xs shrink-0">
+            <nav className="flex items-center gap-1.5 sm:gap-2.5 text-xs shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveView('dashboard')}
@@ -147,6 +170,17 @@ export default function App() {
                 }`}
               >
                 إنشاء تلاوة
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('audio-division')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'audio-division'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                تقسيم الصوت · Audio Division
               </button>
               <button
                 type="button"
@@ -172,7 +206,12 @@ export default function App() {
             reciters={reciters}
             layoutMode={effectiveLayout}
             activePlayingAyahKey={activePlayingAyahKey}
+            voiceMappings={voiceMappings}
             onOpenCreateRecitation={() => setActiveView('recitation-builder')}
+            onOpenAudioDivision={(ayahKey) => {
+              setDivisionSeedAyahKey(ayahKey);
+              setActiveView('audio-division');
+            }}
           />
         )}
 
@@ -195,6 +234,25 @@ export default function App() {
               onDeletePlaylist={handleDeletePlaylist}
               onStartPlayback={handleStartCustomPlayback}
               activeConfigId={activeRecitationConfig?.id}
+            />
+          </div>
+        )}
+
+        {activeView === 'audio-division' && (
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-4 py-4">
+            <button
+              type="button"
+              onClick={() => setActiveView('dashboard')}
+              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
+            >
+              ← العودة للمصحف · Back to Mushaf
+            </button>
+            <AudioDivisionView
+              chapters={chapters}
+              reciters={reciters}
+              initialAyahKey={divisionSeedAyahKey}
+              voiceMappings={voiceMappings}
+              onVoiceMappingsChange={setVoiceMappings}
             />
           </div>
         )}
@@ -234,3 +292,4 @@ export default function App() {
     </div>
   );
 }
+
