@@ -19,6 +19,20 @@ interface ChapterCache {
 let chaptersCache: ChapterCache | null = null;
 const mushafPageCache = new Map<number, unknown>();
 const surahVersesCache = new Map<number, unknown>();
+const qdcSurahSegmentsCache = new Map<string, any>();
+const hizbQuarterMetaCache = new Map<number, any>();
+
+function mapReciterToQdcId(reciterId?: string): number {
+  const id = String(reciterId || '').toLowerCase();
+  if (id.includes('54') || id.includes('baset') || id.includes('basit')) return 2;
+  if (id.includes('118') || id.includes('husary')) return 6;
+  if (id.includes('112') || id.includes('minshawi')) return 9;
+  if (id.includes('102') || id.includes('sudais')) return 3;
+  if (id.includes('shuraim')) return 10;
+  if (id.includes('rifai')) return 5;
+  if (id.includes('shatri')) return 4;
+  return 7; // Mishary Rashid Alafasy
+}
 
 function getPlaylistsFile(): string {
   return path.join(getCacheDir(), 'custom-recitations.json');
@@ -142,7 +156,7 @@ export function createApp(): express.Express {
         let page = 1;
         let totalPages = 1;
         while (page <= totalPages) {
-          const url = `https://api.quran.com/api/v4/verses/by_chapter/${surah}?words=true&word_fields=code_v2,v2_page,text_uthmani,text_uthmani_tajweed,line_number,page_number,location&translations=20,203&translation_fields=text,resource_id&per_page=50&page=${page}`;
+          const url = `https://api.quran.com/api/v4/verses/by_chapter/${surah}?words=true&word_translation_language=en&word_fields=code_v2,v2_page,text_uthmani,text_uthmani_tajweed,line_number,page_number,location&translations=20,203&translation_fields=text,resource_id&per_page=50&page=${page}`;
           const data = await fetchQuranComJson(url);
           if (Array.isArray(data.verses)) {
             allVerses.push(...data.verses);
@@ -499,6 +513,103 @@ export function createApp(): express.Express {
       res.json({ readId, surah, timings });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Failed to load ayah timings' });
+    }
+  });
+
+  app.get('/api/recitations/word-timings/:surah/:ayah', async (req, res) => {
+    const surah = Number(req.params.surah);
+    const ayah = Number(req.params.ayah);
+    if (!Number.isInteger(surah) || surah < 1 || surah > 114 || !Number.isInteger(ayah) || ayah < 1) {
+      res.status(400).json({ error: 'Invalid surah or ayah coordinate' });
+      return;
+    }
+
+    const qdcId = req.query.qdcId
+      ? Number(req.query.qdcId)
+      : mapReciterToQdcId(typeof req.query.reciterId === 'string' ? req.query.reciterId : undefined);
+    const safeQdcId = Number.isInteger(qdcId) && qdcId > 0 ? qdcId : 7;
+    const cacheKey = `${safeQdcId}:${surah}`;
+
+    try {
+      if (!qdcSurahSegmentsCache.has(cacheKey)) {
+        const url = `https://api.quran.com/api/v4/chapter_recitations/${safeQdcId}/${surah}?segments=true`;
+        const data = await fetchQuranComJson(url);
+        qdcSurahSegmentsCache.set(cacheKey, data?.audio_file || null);
+      }
+
+      const audioFile = qdcSurahSegmentsCache.get(cacheKey);
+      const ayahKey = `${surah}:${ayah}`;
+      const ts = (audioFile?.timestamps || []).find((t: any) => t.verse_key === ayahKey);
+      if (!ts) {
+        res.json({
+          surah,
+          ayah,
+          qdcId: safeQdcId,
+          qdcAudioUrl: audioFile?.audio_url || null,
+          durationSec: 0,
+          wordSegments: [],
+        });
+        return;
+      }
+
+      const baseFromMs = Number(ts.timestamp_from || 0);
+      const rawEndMs = Number(ts.timestamp_to || baseFromMs);
+      const durSec = Math.max(0.2, (rawEndMs - baseFromMs) / 1000);
+      const rawSegs: Array<[number, number, number]> = Array.isArray(ts.segments) ? ts.segments : [];
+      const wordSegments = rawSegs
+        .filter((s) => Array.isArray(s) && s.length >= 3)
+        .map(([wordIdx, sMs, eMs]) => ({
+          wordIndex: Number(wordIdx),
+          startSec: Number(Math.max(0, (Number(sMs) - baseFromMs) / 1000).toFixed(2)),
+          endSec: Number(Math.max(0.05, (Number(eMs) - baseFromMs) / 1000).toFixed(2)),
+        }));
+
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json({
+        surah,
+        ayah,
+        qdcId: safeQdcId,
+        qdcAudioUrl: audioFile?.audio_url || null,
+        qdcAyahStartSec: Number((baseFromMs / 1000).toFixed(3)),
+        qdcAyahEndSec: Number((rawEndMs / 1000).toFixed(3)),
+        durationSec: Number(durSec.toFixed(2)),
+        wordSegments,
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to load word timings' });
+    }
+  });
+
+  app.get('/api/hizb-quarters/:quarterNumber', async (req, res) => {
+    const q = Number(req.params.quarterNumber);
+    if (!Number.isInteger(q) || q < 1 || q > 240) {
+      res.status(400).json({ error: 'Quarter number must be between 1 and 240' });
+      return;
+    }
+
+    try {
+      if (!hizbQuarterMetaCache.has(q)) {
+        const data = await fetchQuranComJson(
+          `https://api.quran.com/api/v4/verses/by_rub/${q}?per_page=1&words=false`
+        );
+        const firstVerse = data?.verses?.[0];
+        const verseKey = firstVerse?.verse_key || '1:1';
+        const [s, a] = verseKey.split(':').map(Number);
+        hizbQuarterMetaCache.set(q, {
+          quarterNumber: q,
+          juz: Math.ceil(q / 8),
+          hizb: Math.ceil(q / 4),
+          quarterInHizb: ((q - 1) % 4) + 1,
+          verseKey,
+          surah: s || 1,
+          ayah: a || 1,
+          pageNumber: Number(firstVerse?.page_number || 1),
+        });
+      }
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json(hizbQuarterMetaCache.get(q));
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to resolve quarter-Hizb metadata' });
     }
   });
 

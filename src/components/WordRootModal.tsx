@@ -92,6 +92,15 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
     return m;
   }, [chapters]);
 
+  const formFilterOptions = useMemo(() => {
+    if (!data?.sections) return [];
+    const counts = new Map<string, number>();
+    for (const sec of data.sections) {
+      counts.set(sec.formLabel, (counts.get(sec.formLabel) || 0) + sec.occurrences.length);
+    }
+    return Array.from(counts.entries()).map(([formLabel, count]) => ({ formLabel, count }));
+  }, [data]);
+
   const filteredSections = useMemo(() => {
     if (!data?.sections) return [];
     const q = searchQuery.trim().toLowerCase();
@@ -292,18 +301,18 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                       >
                         All Forms ({data.totalOccurrences})
                       </button>
-                      {data.sections.map((sec) => (
+                      {formFilterOptions.map((opt) => (
                         <button
-                          key={sec.heading}
+                          key={opt.formLabel}
                           type="button"
-                          onClick={() => setSelectedFormFilter(sec.formLabel)}
+                          onClick={() => setSelectedFormFilter(opt.formLabel)}
                           className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                            selectedFormFilter === sec.formLabel
+                            selectedFormFilter === opt.formLabel
                               ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                               : 'bg-white border-[#B6CDA2]/60 text-stone-700 hover:bg-[#B6CDA2]/20'
                           }`}
                         >
-                          {sec.formLabel} ({sec.occurrences.length})
+                          {opt.formLabel} ({opt.count})
                         </button>
                       ))}
                     </div>
@@ -320,9 +329,9 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                     </div>
                   </div>
 
-                  {filteredSections.map((sec) => (
+                  {filteredSections.map((sec, secIdx) => (
                     <div
-                      key={sec.heading}
+                      key={`${sec.heading}-${secIdx}`}
                       className="rounded-xl border border-[#B6CDA2]/80 bg-white overflow-hidden"
                     >
                       <div className="px-3.5 py-2 bg-[#EEF4DF] border-b border-[#B6CDA2]/60 flex flex-wrap items-center justify-between gap-2">
@@ -340,13 +349,13 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                       </div>
 
                       <div className="divide-y divide-stone-100">
-                        {sec.occurrences.map((occ) => {
+                        {sec.occurrences.map((occ, occIdx) => {
                           const ch = chapterNameMap.get(occ.surah);
                           const isCurrent =
                             occ.surah === surah && occ.ayah === ayah && occ.wordIndex === wordIndex;
                           return (
                             <button
-                              key={occ.location}
+                              key={`${secIdx}-${occ.location}-${occIdx}`}
                               type="button"
                               onClick={() => {
                                 onJumpToOccurrence(occ.surah, occ.ayah, occ.wordIndex);

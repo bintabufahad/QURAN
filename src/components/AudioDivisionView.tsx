@@ -15,7 +15,10 @@ import {
   Merge,
   Clock,
   CheckCircle2,
+  Check,
+  RotateCcw,
 } from 'lucide-react';
+import { User } from 'firebase/auth';
 import {
   AyahLinguisticsResponse,
   Chapter,
@@ -33,6 +36,11 @@ import {
   saveDividedAyahPreset,
   saveVoiceMappingWithBlob,
 } from '../utils/audioDivisionStore';
+import {
+  deleteVoiceRecordingFromCloud,
+  syncDivisionPresetToCloud,
+  syncVoiceRecordingToCloud,
+} from '../utils/cloudSyncStore';
 
 interface AudioDivisionViewProps {
   chapters: Chapter[];
@@ -40,9 +48,16 @@ interface AudioDivisionViewProps {
   initialAyahKey?: string;
   voiceMappings: CustomVoiceMapping[];
   onVoiceMappingsChange: (next: CustomVoiceMapping[]) => void;
+  firebaseUser?: User | null;
 }
 
 type RepeatChoice = number | 'inf';
+
+interface WordTimingSegment {
+  wordIndex: number;
+  startSec: number;
+  endSec: number;
+}
 
 const PART_REPEAT_PRESETS: RepeatChoice[] = [1, 3, 5, 10, 20, 50, 'inf'];
 
@@ -50,25 +65,58 @@ function buildInitialPartsFromWords(
   words: WordMorphology[],
   splitPoints: number[],
   totalDurationSec: number,
+  wordSegments: WordTimingSegment[],
+  manualBoundaryOverrides: Record<number, number>,
   previousParts?: DividedAyahPart[]
 ): DividedAyahPart[] {
   if (words.length === 0) return [];
   const boundaries = [0, ...splitPoints.filter((n) => n > 0 && n < words.length), words.length];
   const uniqueBounds = Array.from(new Set(boundaries)).sort((a, b) => a - b);
 
-  const charWeights: number[] = [];
-  for (let i = 0; i < uniqueBounds.length - 1; i++) {
-    const slice = words.slice(uniqueBounds[i], uniqueBounds[i + 1]);
-    const chars = slice.reduce((acc, w) => acc + Math.max(2, w.arabicFull.length), 0);
-    charWeights.push(chars);
+  // Build lookup of exact per-word [startSec, endSec] scaled to totalDurationSec when available
+  const segByWord = new Map<number, WordTimingSegment>();
+  if (wordSegments.length > 0) {
+    const rawMax = Math.max(...wordSegments.map((s) => s.endSec), 0.1);
+    const scale = totalDurationSec > 0.2 ? totalDurationSec / rawMax : 1;
+    for (const s of wordSegments) {
+      segByWord.set(s.wordIndex, {
+        wordIndex: s.wordIndex,
+        startSec: Number((s.startSec * scale).toFixed(2)),
+        endSec: Number((s.endSec * scale).toFixed(2)),
+      });
+    }
   }
-  const totalWeight = Math.max(
-    1,
-    charWeights.reduce((sum, x) => sum + x, 0)
-  );
+
+  // Fallback cumulative boundaries by Arabic letter weights if no word segments exist
+  const charWeights = words.map((w) => Math.max(2, w.arabicFull.length));
+  const totalWeight = Math.max(1, charWeights.reduce((a, b) => a + b, 0));
   const effectiveDuration = Math.max(1, totalDurationSec || words.length * 1.15);
 
-  let cursorSec = 0;
+  const fallbackEnds: number[] = [];
+  let accW = 0;
+  for (let i = 0; i < words.length; i++) {
+    accW += charWeights[i];
+    fallbackEnds.push(Number(((accW / totalWeight) * effectiveDuration).toFixed(2)));
+  }
+
+  const getBoundaryTimeSec = (wordBoundaryIdx: number): number => {
+    if (wordBoundaryIdx <= 0) return 0;
+    if (manualBoundaryOverrides[wordBoundaryIdx] !== undefined) {
+      return manualBoundaryOverrides[wordBoundaryIdx];
+    }
+    if (wordBoundaryIdx >= words.length) return Number(effectiveDuration.toFixed(2));
+    const prevWordIdx = words[wordBoundaryIdx - 1]?.wordIndex || wordBoundaryIdx;
+    const nextWordIdx = words[wordBoundaryIdx]?.wordIndex || wordBoundaryIdx + 1;
+    const prevSeg = segByWord.get(prevWordIdx);
+    const nextSeg = segByWord.get(nextWordIdx);
+    if (prevSeg && nextSeg) {
+      // Midpoint between end of word k and start of word k+1 avoids cutting syllables
+      return Number((((prevSeg.endSec + nextSeg.startSec) / 2)).toFixed(2));
+    }
+    if (prevSeg) return prevSeg.endSec;
+    return fallbackEnds[wordBoundaryIdx - 1] ?? 0;
+  };
+
   const parts: DividedAyahPart[] = [];
   for (let i = 0; i < uniqueBounds.length - 1; i++) {
     const startIdx = uniqueBounds[i];
@@ -79,12 +127,8 @@ function buildInitialPartsFromWords(
       .slice(startIdx, endIdx + 1)
       .map((w) => w.arabicFull)
       .join(' ');
-    const span = (charWeights[i] / totalWeight) * effectiveDuration;
-    const startSec = Number(cursorSec.toFixed(2));
-    cursorSec += span;
-    const endSec = Number(
-      Math.min(effectiveDuration, i === uniqueBounds.length - 2 ? effectiveDuration : cursorSec).toFixed(2)
-    );
+    const startSec = getBoundaryTimeSec(startIdx);
+    const endSec = Math.max(Number((startSec + 0.25).toFixed(2)), getBoundaryTimeSec(endIdx + 1));
 
     const matchPrev = previousParts?.[i];
     parts.push({
@@ -94,7 +138,7 @@ function buildInitialPartsFromWords(
       wordEnd,
       arabicSnippet,
       startSec,
-      endSec,
+      endSec: Number(endSec.toFixed(2)),
       repeatCount: matchPrev?.repeatCount ?? 5,
       useVoiceMappingId: matchPrev?.useVoiceMappingId,
     });
@@ -108,6 +152,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   initialAyahKey = '1:1',
   voiceMappings,
   onVoiceMappingsChange,
+  firebaseUser = null,
 }) => {
   const [initS, initA] = initialAyahKey.split(':').map(Number);
   const [surah, setSurah] = useState<number>(initS || 1);
@@ -117,15 +162,25 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [ayahData, setAyahData] = useState<AyahLinguisticsResponse | null>(null);
   const [loadingAyah, setLoadingAyah] = useState(false);
 
+  const [wordSegments, setWordSegments] = useState<WordTimingSegment[]>([]);
+  const [hasExactWordTimings, setHasExactWordTimings] = useState(false);
+  const [manualBoundaryOverrides, setManualBoundaryOverrides] = useState<Record<number, number>>({});
+
   const [splitPoints, setSplitPoints] = useState<number[]>([]);
   const [parts, setParts] = useState<DividedAyahPart[]>([]);
   const [orderMode, setOrderMode] = useState<'sequential' | 'cumulative' | 'single'>('sequential');
   const [loopCount, setLoopCount] = useState<RepeatChoice>(1);
   const [focusedPartIdx, setFocusedPartIdx] = useState<number>(0);
 
+  // Checked Word Boxes for Backtrack / Repeat Certain Words
+  const [checkedWordIndices, setCheckedWordIndices] = useState<number[]>([]);
+  const [checkedWordsRepeatCount, setCheckedWordsRepeatCount] = useState<number>(2);
+  const [checkedWordsTimingMode, setCheckedWordsTimingMode] = useState<'after-parts' | 'end-of-ayah'>('after-parts');
+
   const [audioDuration, setAudioDuration] = useState<number>(0);
   const [ayahStartOffset, setAyahStartOffset] = useState<number>(0);
   const [currentPlaySec, setCurrentPlaySec] = useState<number>(0);
+  const [activeSpokenWordIndex, setActiveSpokenWordIndex] = useState<number | null>(null);
   const [sourceAudioUrl, setSourceAudioUrl] = useState<string | null>(null);
   const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
   const [isPlayingSeq, setIsPlayingSeq] = useState(false);
@@ -137,11 +192,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [presetName, setPresetName] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
 
-  // My Voice Recording Studio state
+  // My Voice Recording Studio state (Madd/Ghunnah preserved raw mic constraints)
   const [voiceScope, setVoiceScope] = useState<'ayah' | 'words'>('ayah');
   const [voiceWordStart, setVoiceWordStart] = useState<number>(1);
   const [voiceWordEnd, setVoiceWordEnd] = useState<number>(1);
   const [voiceLabel, setVoiceLabel] = useState('');
+  const [preserveMaddRawMic, setPreserveMaddRawMic] = useState(true);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
@@ -149,6 +205,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const rafRef = useRef<number | null>(null);
   const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const uploadPartAudioRef = useRef<HTMLInputElement | null>(null);
   const uploadVoiceRef = useRef<HTMLInputElement | null>(null);
@@ -171,13 +228,16 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   useEffect(() => {
     let cancelled = false;
     setLoadingAyah(true);
+    setManualBoundaryOverrides({});
+    setCheckedWordIndices([]);
+    setActiveSpokenWordIndex(null);
+
     fetch(`/api/linguistics/ayah/${surah}/${ayah}`)
       .then((r) => r.json())
       .then((json: AyahLinguisticsResponse) => {
         if (cancelled) return;
         setAyahData(json);
         const wLen = json.words?.length || 0;
-        // Suggest a sensible initial midpoint split if Ayah is long (>= 10 words)
         const defaultSplits = wLen >= 10 ? [Math.floor(wLen / 2)] : [];
         setSplitPoints(defaultSplits);
         setVoiceWordStart(1);
@@ -192,7 +252,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     };
   }, [surah, ayah]);
 
-  // Resolve source audio URL & duration cleanly whenever surah/ayah/reciter changes
+  // Resolve synced audio URL + word-by-word QDC segment timestamps whenever surah/ayah/reciter changes
   useEffect(() => {
     if (uploadedAudioName && sourceAudioUrl?.startsWith('blob:')) return;
     let cancelled = false;
@@ -202,12 +262,32 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     const sPad = String(surah).padStart(3, '0');
     const aPad = String(ayah).padStart(3, '0');
 
-    const loadSource = async () => {
+    const loadSourceAndWordTimings = async () => {
+      const wordTimingPromise = fetch(
+        `/api/recitations/word-timings/${surah}/${ayah}?reciterId=${encodeURIComponent(reciter.id)}`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
       let url = '';
       let startSec = 0;
       let durSec = 0;
 
-      if (reciter.ayahAudioBaseUrl) {
+      const wordData = await wordTimingPromise;
+      if (cancelled) return;
+
+      const qdcSegs: WordTimingSegment[] = Array.isArray(wordData?.wordSegments)
+        ? wordData.wordSegments
+        : [];
+      setWordSegments(qdcSegs);
+      setHasExactWordTimings(qdcSegs.length > 0);
+
+      // Prefer QDC audio when reciter matches QDC segment timings directly so cut points match millisecond-for-millisecond!
+      if (wordData?.qdcAudioUrl && qdcSegs.length > 0 && wordData.durationSec > 0 && reciter.id === 'mp3q-123') {
+        url = wordData.qdcAudioUrl;
+        startSec = Number(wordData.qdcAyahStartSec || 0);
+        durSec = Number(wordData.durationSec || 0);
+      } else if (reciter.ayahAudioBaseUrl) {
         url = `${reciter.ayahAudioBaseUrl.replace(/\/+$/, '')}/${sPad}${aPad}.mp3`;
       } else {
         url = `${reciter.serverUrl.replace(/\/+$/, '')}/${sPad}.mp3`;
@@ -230,22 +310,25 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       setSourceAudioUrl(url);
       setAyahStartOffset(startSec);
 
-      const probe = new Audio(url);
-      probe.preload = 'metadata';
-      probe.onloadedmetadata = () => {
-        if (cancelled) return;
-        const resolvedDur = durSec > 0 ? durSec : probe.duration || 0;
-        setAudioDuration(Number(resolvedDur.toFixed(2)));
-      };
+      if (durSec > 0) {
+        setAudioDuration(Number(durSec.toFixed(2)));
+      } else {
+        const probe = new Audio(url);
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => {
+          if (cancelled) return;
+          setAudioDuration(Number((probe.duration || 0).toFixed(2)));
+        };
+      }
     };
 
-    loadSource();
+    loadSourceAndWordTimings();
     return () => {
       cancelled = true;
     };
   }, [surah, ayah, reciterId, reciters, uploadedAudioName, sourceAudioUrl]);
 
-  // Rebuild parts whenever words, split points, or duration updates
+  // Rebuild parts whenever words, split points, manual cuts, wordSegments, or duration updates
   useEffect(() => {
     const words = ayahData?.words || [];
     if (words.length === 0) {
@@ -253,13 +336,21 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       return;
     }
     setParts((prev) =>
-      buildInitialPartsFromWords(words, splitPoints, audioDuration, prev)
+      buildInitialPartsFromWords(
+        words,
+        splitPoints,
+        audioDuration,
+        wordSegments,
+        manualBoundaryOverrides,
+        prev
+      )
     );
-  }, [ayahData, splitPoints, audioDuration]);
+  }, [ayahData, splitPoints, audioDuration, wordSegments, manualBoundaryOverrides]);
 
   useEffect(() => {
     return () => {
       seqAbortRef.current = true;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
       audioRef.current?.pause();
       voicePreviewAudioRef.current?.pause();
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
@@ -267,34 +358,67 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     };
   }, [recordedPreviewUrl]);
 
-  const toggleSplitAfterWord = (wordArrayIdx: number) => {
-    // wordArrayIdx is 0-based index of word BEFORE the gap
+  // Helper: map current playhead seconds to active wordIndex
+  const resolveActiveWordAtTime = useCallback(
+    (relSec: number) => {
+      const words = ayahData?.words || [];
+      if (words.length === 0) return null;
+      if (wordSegments.length > 0) {
+        const rawMax = Math.max(...wordSegments.map((s) => s.endSec), 0.1);
+        const scale = audioDuration > 0.2 ? audioDuration / rawMax : 1;
+        for (const seg of wordSegments) {
+          if (relSec >= seg.startSec * scale - 0.05 && relSec <= seg.endSec * scale + 0.08) {
+            return seg.wordIndex;
+          }
+        }
+      }
+      const dur = Math.max(0.5, audioDuration || words.length * 1.1);
+      const frac = Math.min(0.999, Math.max(0, relSec / dur));
+      return words[Math.floor(frac * words.length)]?.wordIndex || null;
+    },
+    [ayahData, wordSegments, audioDuration]
+  );
+
+  const toggleSplitAfterWord = (wordArrayIdx: number, customCutSec?: number) => {
     const splitBoundary = wordArrayIdx + 1;
-    setSplitPoints((prev) =>
-      prev.includes(splitBoundary)
-        ? prev.filter((x) => x !== splitBoundary)
-        : [...prev, splitBoundary].sort((a, b) => a - b)
-    );
+    setSplitPoints((prev) => {
+      const exists = prev.includes(splitBoundary);
+      if (exists && customCutSec === undefined) {
+        return prev.filter((x) => x !== splitBoundary);
+      }
+      return Array.from(new Set([...prev, splitBoundary])).sort((a, b) => a - b);
+    });
+    if (customCutSec !== undefined) {
+      setManualBoundaryOverrides((prev) => ({
+        ...prev,
+        [splitBoundary]: Number(customCutSec.toFixed(2)),
+      }));
+    }
   };
 
-  const stopPlayback = () => {
+  const stopPlayback = useCallback(() => {
     seqAbortRef.current = true;
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.ontimeupdate = null;
+      audioRef.current.onseeked = null;
       audioRef.current.onended = null;
     }
     setIsPlayingSeq(false);
     setPlayStatus(null);
-  };
+    setActiveSpokenWordIndex(null);
+  }, []);
 
-  const playSegmentOnce = useCallback(
-    async (part: DividedAyahPart, endOverrideSec?: number): Promise<void> => {
+  // Precision seeked + 16ms requestAnimationFrame playback loop (eliminates premature/late stops!)
+  const playTimeWindowOnce = useCallback(
+    async (startRelSec: number, endRelSec: number, voiceMappingId?: string): Promise<void> => {
       if (seqAbortRef.current) return;
 
-      // If this part is mapped to a user's personal "My Voice" recording, play that directly!
-      if (part.useVoiceMappingId) {
-        const vm = voiceMappings.find((v) => v.id === part.useVoiceMappingId);
+      if (voiceMappingId) {
+        const vm = voiceMappings.find((v) => v.id === voiceMappingId);
         if (vm) {
           const blobUrl = await getVoiceMappingAudioUrl(vm);
           if (blobUrl) {
@@ -316,8 +440,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       }
 
       if (!sourceAudioUrl) return;
-      const absStart = ayahStartOffset + Math.max(0, part.startSec);
-      const absEnd = ayahStartOffset + Math.max(part.startSec + 0.25, endOverrideSec ?? part.endSec);
+      const absStart = ayahStartOffset + Math.max(0, startRelSec);
+      const absEnd = ayahStartOffset + Math.max(startRelSec + 0.18, endRelSec);
 
       return new Promise<void>((resolve) => {
         let audio = audioRef.current;
@@ -327,59 +451,186 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           audioRef.current = audio;
         }
 
-        const cleanup = () => {
-          if (!audio) return;
-          audio.ontimeupdate = null;
-          audio.onended = null;
-          audio.onerror = null;
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          if (rafRef.current) {
+            cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+          }
+          if (audio) {
+            audio.onseeked = null;
+            audio.onended = null;
+            audio.onerror = null;
+            audio.onloadedmetadata = null;
+          }
+          resolve();
         };
 
-        const beginPlayback = () => {
-          if (seqAbortRef.current || !audio) {
-            cleanup();
-            resolve();
-            return;
-          }
-          audio.currentTime = absStart;
-          audio.ontimeupdate = () => {
-            if (!audio) return;
-            const rel = Math.max(0, audio.currentTime - ayahStartOffset);
-            setCurrentPlaySec(Number(rel.toFixed(2)));
+        const startRafMonitor = () => {
+          const tick = () => {
+            if (!audio || finished) return;
             if (seqAbortRef.current) {
               audio.pause();
-              cleanup();
-              resolve();
+              finish();
               return;
             }
-            if (audio.currentTime >= absEnd - 0.05) {
+            const rel = Math.max(0, audio.currentTime - ayahStartOffset);
+            setCurrentPlaySec(Number(rel.toFixed(2)));
+            setActiveSpokenWordIndex(resolveActiveWordAtTime(rel));
+
+            if (audio.currentTime >= absEnd - 0.025) {
               audio.pause();
-              cleanup();
-              resolve();
+              finish();
+              return;
             }
+            rafRef.current = requestAnimationFrame(tick);
           };
-          audio.onended = () => {
-            cleanup();
-            resolve();
+          rafRef.current = requestAnimationFrame(tick);
+        };
+
+        const beginAfterMetadata = () => {
+          if (seqAbortRef.current || !audio || finished) {
+            finish();
+            return;
+          }
+          audio.onended = () => finish();
+          audio.onerror = () => finish();
+
+          const startPlayingAtSeek = () => {
+            if (seqAbortRef.current || !audio || finished) {
+              finish();
+              return;
+            }
+            audio
+              .play()
+              .then(() => {
+                if (!finished) startRafMonitor();
+              })
+              .catch(() => finish());
           };
-          audio.onerror = () => {
-            cleanup();
-            resolve();
-          };
-          audio.play().catch(() => {
-            cleanup();
-            resolve();
-          });
+
+          const needsSeek = Math.abs(audio.currentTime - absStart) > 0.06;
+          if (needsSeek) {
+            audio.onseeked = () => {
+              if (!audio) return;
+              audio.onseeked = null;
+              startPlayingAtSeek();
+            };
+            audio.currentTime = absStart;
+          } else {
+            startPlayingAtSeek();
+          }
         };
 
         if (audio.readyState >= 1) {
-          beginPlayback();
+          beginAfterMetadata();
         } else {
-          audio.onloadedmetadata = beginPlayback;
+          audio.onloadedmetadata = beginAfterMetadata;
         }
       });
     },
-    [sourceAudioUrl, ayahStartOffset, voiceMappings]
+    [sourceAudioUrl, ayahStartOffset, voiceMappings, resolveActiveWordAtTime]
   );
+
+  // Checked word boxes time window
+  const checkedWordsWindow = useMemo(() => {
+    const words = ayahData?.words || [];
+    if (checkedWordIndices.length === 0 || words.length === 0) return null;
+    const sorted = [...checkedWordIndices].sort((a, b) => a - b);
+    const minW = sorted[0];
+    const maxW = sorted[sorted.length - 1];
+    const startIdx = words.findIndex((w) => w.wordIndex === minW);
+    const endIdx = words.findIndex((w) => w.wordIndex === maxW);
+    if (startIdx < 0 || endIdx < 0) return null;
+
+    const rawParts = buildInitialPartsFromWords(
+      words,
+      [startIdx, endIdx + 1].filter((n) => n > 0 && n < words.length),
+      audioDuration,
+      wordSegments,
+      manualBoundaryOverrides
+    );
+    const matched = rawParts.find((p) => p.wordStart <= minW && p.wordEnd >= maxW) || rawParts[0];
+    if (!matched) return null;
+
+    return {
+      minW,
+      maxW,
+      startSec: matched.startSec,
+      endSec: matched.endSec,
+      arabicSnippet: words
+        .slice(startIdx, endIdx + 1)
+        .map((w) => w.arabicFull)
+        .join(' '),
+    };
+  }, [checkedWordIndices, ayahData, audioDuration, wordSegments, manualBoundaryOverrides]);
+
+  const handlePlayFullAyahWithLiveCursor = async () => {
+    stopPlayback();
+    seqAbortRef.current = false;
+    setIsPlayingSeq(true);
+    setPlayStatus('Playing full Ayah — click ✂️ Cut Here at exact stop point!');
+    await playTimeWindowOnce(0, Math.max(1, audioDuration || 12));
+    if (!seqAbortRef.current) {
+      if (checkedWordsWindow && checkedWordsRepeatCount > 0) {
+        for (let r = 1; r <= checkedWordsRepeatCount; r++) {
+          if (seqAbortRef.current) break;
+          setPlayStatus(
+            `Repeating Checked Words ${checkedWordsWindow.minW}–${checkedWordsWindow.maxW} (${r}/${checkedWordsRepeatCount})`
+          );
+          await playTimeWindowOnce(checkedWordsWindow.startSec, checkedWordsWindow.endSec);
+        }
+      }
+      setIsPlayingSeq(false);
+      setPlayStatus(null);
+      setActiveSpokenWordIndex(null);
+    }
+  };
+
+  // Cut right where playback currently is (or right after the active word) & replay up to cut point!
+  const handleLiveCutAtPlayhead = async () => {
+    const words = ayahData?.words || [];
+    if (words.length < 2) return;
+    const cutSec = Math.max(0.25, currentPlaySec);
+    const activeW = activeSpokenWordIndex || resolveActiveWordAtTime(cutSec) || words[0].wordIndex;
+    const arrIdx = words.findIndex((w) => w.wordIndex === activeW);
+    const splitAfterIdx = Math.max(0, Math.min(words.length - 2, arrIdx >= 0 ? arrIdx : 0));
+
+    const prevBoundarySec = splitAfterIdx > 0 ? manualBoundaryOverrides[splitAfterIdx] ?? 0 : 0;
+    toggleSplitAfterWord(splitAfterIdx, cutSec);
+    setPlayStatus(`Split after Word ${splitAfterIdx + 1} at ${cutSec}s!`);
+
+    // Replay the newly cut portion so user immediately hears the exact stop boundary!
+    stopPlayback();
+    seqAbortRef.current = false;
+    setIsPlayingSeq(true);
+    setPlayStatus(`Verifying cut segment (${prevBoundarySec}s → ${cutSec}s)`);
+    await playTimeWindowOnce(prevBoundarySec, cutSec);
+    if (!seqAbortRef.current) {
+      setIsPlayingSeq(false);
+      setPlayStatus(null);
+    }
+  };
+
+  const handlePlayCheckedWords = async () => {
+    if (!checkedWordsWindow) return;
+    stopPlayback();
+    seqAbortRef.current = false;
+    setIsPlayingSeq(true);
+    for (let r = 1; r <= checkedWordsRepeatCount; r++) {
+      if (seqAbortRef.current) break;
+      setPlayStatus(
+        `Words ${checkedWordsWindow.minW}–${checkedWordsWindow.maxW} (${r}/${checkedWordsRepeatCount})`
+      );
+      await playTimeWindowOnce(checkedWordsWindow.startSec, checkedWordsWindow.endSec);
+    }
+    if (!seqAbortRef.current) {
+      setIsPlayingSeq(false);
+      setPlayStatus(null);
+    }
+  };
 
   const handlePlaySinglePart = async (partIdx: number) => {
     const part = parts[partIdx];
@@ -395,12 +646,13 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       setPlayStatus(
         `Playing ${part.label} (${r}/${part.repeatCount === 'inf' ? '∞' : part.repeatCount})`
       );
-      await playSegmentOnce(part);
+      await playTimeWindowOnce(part.startSec, part.endSec, part.useVoiceMappingId);
     }
 
     if (!seqAbortRef.current) {
       setIsPlayingSeq(false);
       setPlayStatus(null);
+      setActiveSpokenWordIndex(null);
     }
   };
 
@@ -432,18 +684,40 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               loopCount === 'inf' ? '∞' : loopCount
             })`
           );
-          await playSegmentOnce(part);
+          await playTimeWindowOnce(part.startSec, part.endSec, part.useVoiceMappingId);
         }
 
-        // Cumulative Hifz Stacking: After repeating Part pIdx (for pIdx >= 1), also connect Parts 1..(pIdx+1) together!
         if (orderMode === 'cumulative' && pIdx >= 1 && !seqAbortRef.current) {
           setPlayStatus(`Connecting Parts 1–${pIdx + 1} together…`);
-          const combinedPart: DividedAyahPart = {
-            ...parts[0],
-            endSec: part.endSec,
-            useVoiceMappingId: undefined,
-          };
-          await playSegmentOnce(combinedPart, part.endSec);
+          await playTimeWindowOnce(parts[0].startSec, part.endSec);
+        }
+
+        if (
+          checkedWordsWindow &&
+          checkedWordsTimingMode === 'after-parts' &&
+          !seqAbortRef.current
+        ) {
+          for (let wr = 1; wr <= checkedWordsRepeatCount; wr++) {
+            if (seqAbortRef.current) break;
+            setPlayStatus(
+              `Reconnect Checked Words ${checkedWordsWindow.minW}–${checkedWordsWindow.maxW} (${wr}/${checkedWordsRepeatCount})`
+            );
+            await playTimeWindowOnce(checkedWordsWindow.startSec, checkedWordsWindow.endSec);
+          }
+        }
+      }
+
+      if (
+        checkedWordsWindow &&
+        checkedWordsTimingMode === 'end-of-ayah' &&
+        !seqAbortRef.current
+      ) {
+        for (let wr = 1; wr <= checkedWordsRepeatCount; wr++) {
+          if (seqAbortRef.current) break;
+          setPlayStatus(
+            `Replay Checked Words ${checkedWordsWindow.minW}–${checkedWordsWindow.maxW} (${wr}/${checkedWordsRepeatCount})`
+          );
+          await playTimeWindowOnce(checkedWordsWindow.startSec, checkedWordsWindow.endSec);
         }
       }
     }
@@ -451,6 +725,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     if (!seqAbortRef.current) {
       setIsPlayingSeq(false);
       setPlayStatus(null);
+      setActiveSpokenWordIndex(null);
     }
   };
 
@@ -488,6 +763,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     const next = saveDividedAyahPreset(preset);
     setSavedPresets(next);
     setPresetName('');
+    if (firebaseUser) {
+      syncDivisionPresetToCloud(firebaseUser, preset).catch(() => {});
+    }
   };
 
   const handleLoadPreset = (preset: DividedAyahPreset) => {
@@ -499,12 +777,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setLoopCount(preset.loopCount);
     window.setTimeout(() => {
       setParts(preset.parts);
-    }, 250);
+    }, 300);
   };
 
-  // Personal Voice Recording Helpers
+  // Studio Voice Recording (Disables WebRTC noiseSuppression/autoGainControl/echoCancellation so Madd & Ghunnah NEVER gate/cutoff!)
   const startOrStopRecordingVoice = async () => {
     if (isRecordingVoice && mediaRecorderRef.current) {
+      try {
+        mediaRecorderRef.current.requestData();
+      } catch {
+        // ignore if unsupported
+      }
       mediaRecorderRef.current.stop();
       setIsRecordingVoice(false);
       if (recordTimerRef.current) {
@@ -516,24 +799,58 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
     setVoiceStatusMsg(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
+      const audioConstraints: MediaTrackConstraints | boolean = preserveMaddRawMic
+        ? {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            channelCount: 1,
+            sampleRate: 48000,
+          }
+        : true;
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime = preferredTypes.find(
+        (t) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(t)
+      );
+
+      const rec = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 128000 })
+        : new MediaRecorder(stream);
+
       recordChunksRef.current = [];
       setRecordSeconds(0);
 
       rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+        if (ev.data && ev.data.size > 0) {
+          recordChunksRef.current.push(ev.data);
+        }
       };
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordChunksRef.current, { type: rec.mimeType || 'audio/webm' });
+        const blob = new Blob(recordChunksRef.current, {
+          type: rec.mimeType || chosenMime || 'audio/webm',
+        });
         setRecordedBlob(blob);
         if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
         setRecordedPreviewUrl(URL.createObjectURL(blob));
       };
 
       mediaRecorderRef.current = rec;
-      rec.start();
+      // 200ms chunk timeslice prevents browser encoder stalling on long sustained Madd vowels
+      rec.start(200);
       setIsRecordingVoice(true);
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => s + 1);
@@ -566,7 +883,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             .join(' ')
         : words.map((w) => w.arabicFull).join(' ');
 
-    const { all } = await saveVoiceMappingWithBlob(
+    const { mapping: created, all } = await saveVoiceMappingWithBlob(
       {
         label:
           voiceLabel.trim() ||
@@ -583,6 +900,16 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       recordedBlob
     );
 
+    let extraCloudNote = '';
+    if (firebaseUser) {
+      try {
+        const res = await syncVoiceRecordingToCloud(firebaseUser, created, recordedBlob);
+        extraCloudNote = res.synced ? ' + Synced to Cloud!' : ` (${res.reason})`;
+      } catch {
+        extraCloudNote = ' (Saved locally)';
+      }
+    }
+
     onVoiceMappingsChange(all);
     setRecordedBlob(null);
     if (recordedPreviewUrl) {
@@ -590,7 +917,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       setRecordedPreviewUrl(null);
     }
     setVoiceLabel('');
-    setVoiceStatusMsg('Saved to My Voice Memory! Select "My Voice" on Home to replay.');
+    setVoiceStatusMsg(
+      `Saved to My Voice Memory${extraCloudNote}! Select "My Voice" on Home to replay.`
+    );
   };
 
   const handlePlayVoiceMapping = async (m: CustomVoiceMapping) => {
@@ -621,7 +950,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             <span>استوديو تقسيم وتكرار الصوت · Audio Division & My Voice Replay</span>
           </h2>
           <p className="text-xs text-stone-600 mt-0.5">
-            Split any large Ayah (e.g. 2:282) into word parts, repeat each part up to 50×+, or bind your own recorded voice to specific words or ayahs.
+            Synced word-level cuts, word repeat checkboxes for Waqf/backtracking, up to 50× part loops & Madd-safe studio recording.
           </p>
         </div>
 
@@ -718,48 +1047,135 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       {/* Main 2-Column Studio Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)] gap-4">
-        {/* LEFT COLUMN: Word Splitter + Divided Parts Queue */}
+        {/* LEFT COLUMN: Word Splitter + Word Repeat Boxes + Divided Parts Queue */}
         <div className="space-y-3">
-          {/* Interactive Word Split Strip */}
-          <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-2.5">
+          {/* Interactive Synced Word Splitter + Checked Word Repeat Boxes */}
+          <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-emerald-950">
-                1. Click <Scissors className="w-3.5 h-3.5 inline text-emerald-800" /> between words to split Ayah ({words.length} words)
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-emerald-950">
+                  1. Split (<Scissors className="w-3.5 h-3.5 inline text-emerald-800" />) or Check Word Boxes (<Check className="w-3 h-3 inline text-emerald-800" />) to Repeat
+                </div>
+                <div className="text-[10.5px] text-stone-500">
+                  {hasExactWordTimings
+                    ? 'Exact Word-by-Word Recitation Timestamps Synced'
+                    : 'Calibrated Timing — play & tap "Cut Here Now" for exact stop marks'}
+                </div>
               </div>
-              {splitPoints.length > 0 && (
+
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSplitPoints([])}
-                  className="text-[11px] font-semibold text-stone-600 hover:text-stone-900 underline"
+                  onClick={isPlayingSeq ? stopPlayback : handlePlayFullAyahWithLiveCursor}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${
+                    isPlayingSeq ? 'bg-red-700 hover:bg-red-800' : 'bg-emerald-800 hover:bg-emerald-900'
+                  }`}
                 >
-                  Clear Splits (Whole Ayah)
+                  {isPlayingSeq ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{isPlayingSeq ? `Stop (${currentPlaySec}s)` : 'Listen & Sync'}</span>
                 </button>
-              )}
+
+                <button
+                  type="button"
+                  onClick={handleLiveCutAtPlayhead}
+                  disabled={!isPlayingSeq && currentPlaySec <= 0}
+                  title="Split at exact live audio stop position & replay up to cut"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-800 bg-[#EEF4DF] text-emerald-950 text-[11px] font-bold hover:bg-[#B6CDA2] disabled:opacity-40"
+                >
+                  <Scissors className="w-3 h-3" />
+                  <span>Cut Here Now</span>
+                </button>
+
+                {splitPoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSplitPoints([]);
+                      setManualBoundaryOverrides({});
+                    }}
+                    className="text-[11px] font-semibold text-stone-600 hover:text-stone-900 underline"
+                  >
+                    Clear Splits
+                  </button>
+                )}
+              </div>
             </div>
 
             {loadingAyah ? (
               <div className="py-6 flex items-center justify-center gap-2 text-xs text-stone-500">
                 <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
-                <span>Loading Ayah words…</span>
+                <span>Loading Ayah words & timestamps…</span>
               </div>
             ) : (
               <div
                 dir="rtl"
-                className="p-3 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 flex flex-wrap items-center gap-y-2 gap-x-1 leading-loose"
+                className="p-3 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 flex flex-wrap items-center gap-y-2.5 gap-x-1 leading-loose"
               >
                 {words.map((w, idx) => {
                   const splitHere = splitPoints.includes(idx + 1);
+                  const isSpokenNow = activeSpokenWordIndex === w.wordIndex;
+                  const isBoxChecked = checkedWordIndices.includes(w.wordIndex);
+
                   return (
                     <React.Fragment key={w.location}>
-                      <span className="font-quran text-xl sm:text-2xl px-1.5 py-0.5 rounded-lg bg-white border border-[#B6CDA2]/50 text-stone-900">
-                        {w.arabicFull}
-                      </span>
+                      <div
+                        className={`inline-flex flex-col items-center rounded-xl px-1.5 py-1 border transition-all ${
+                          isSpokenNow
+                            ? 'bg-amber-200 border-amber-700 ring-2 ring-amber-500 scale-[1.03]'
+                            : isBoxChecked
+                            ? 'bg-[#B6CDA2]/45 border-emerald-800'
+                            : 'bg-white border-[#B6CDA2]/50'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const seg = wordSegments.find((s) => s.wordIndex === w.wordIndex);
+                            if (seg && audioDuration > 0) {
+                              stopPlayback();
+                              seqAbortRef.current = false;
+                              setIsPlayingSeq(true);
+                              const rawMax = Math.max(...wordSegments.map((x) => x.endSec), 0.1);
+                              const scale = audioDuration / rawMax;
+                              playTimeWindowOnce(seg.startSec * scale, seg.endSec * scale).finally(() => {
+                                setIsPlayingSeq(false);
+                                setActiveSpokenWordIndex(null);
+                              });
+                            }
+                          }}
+                          title="Tap word to hear this exact word slice"
+                          className="font-quran text-xl sm:text-2xl text-stone-900 leading-snug"
+                        >
+                          {w.arabicFull}
+                        </button>
+
+                        {/* Per-word Checkbox Box for Repeat/Backtrack */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCheckedWordIndices((prev) =>
+                              prev.includes(w.wordIndex)
+                                ? prev.filter((x) => x !== w.wordIndex)
+                                : [...prev, w.wordIndex]
+                            )
+                          }
+                          title="Check word box to repeat/backtrack these words during playback"
+                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+                            isBoxChecked
+                              ? 'bg-emerald-800 border-emerald-900 text-white'
+                              : 'bg-[#FCF9F0] border-stone-400 text-transparent hover:border-emerald-700'
+                          }`}
+                        >
+                          <Check className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+
                       {idx < words.length - 1 && (
                         <button
                           type="button"
                           onClick={() => toggleSplitAfterWord(idx)}
-                          title={splitHere ? 'Remove split here' : 'Split Ayah here'}
-                          className={`p-1 rounded-full border transition-all ${
+                          title={splitHere ? 'Remove split here' : 'Split Ayah right after this word'}
+                          className={`p-1 rounded-full border transition-all self-center ${
                             splitHere
                               ? 'bg-emerald-800 border-emerald-900 text-white scale-110 shadow-xs'
                               : 'bg-white/70 border-[#B6CDA2]/60 text-stone-500 hover:bg-[#B6CDA2] hover:text-black'
@@ -771,6 +1187,66 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                     </React.Fragment>
                   );
                 })}
+              </div>
+            )}
+
+            {/* Checked Word Boxes Backtrack & Repeat Controls */}
+            {checkedWordsWindow && (
+              <div className="rounded-xl border border-emerald-700/60 bg-[#EEF4DF] p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+                    <Repeat className="w-3.5 h-3.5" />
+                    <span>
+                      Checked Word Loop (Words {checkedWordsWindow.minW}–{checkedWordsWindow.maxW} · {checkedWordsWindow.startSec}s–{checkedWordsWindow.endSec}s)
+                    </span>
+                  </div>
+                  <div dir="rtl" className="font-quran text-base text-stone-900 truncate">
+                    {checkedWordsWindow.arabicSnippet}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={checkedWordsRepeatCount}
+                    onChange={(e) => setCheckedWordsRepeatCount(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white font-bold text-[11px]"
+                  >
+                    {[1, 2, 3, 5, 10].map((n) => (
+                      <option key={n} value={n}>
+                        Repeat {n}×
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={checkedWordsTimingMode}
+                    onChange={(e) =>
+                      setCheckedWordsTimingMode(e.target.value as 'after-parts' | 'end-of-ayah')
+                    }
+                    className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white font-semibold text-[11px]"
+                  >
+                    <option value="after-parts">Replay after each Part</option>
+                    <option value="end-of-ayah">Replay at end of Ayah</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={handlePlayCheckedWords}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-800 text-white text-[11px] font-bold hover:bg-emerald-900"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Play Checked</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCheckedWordIndices([])}
+                    className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-600 hover:text-red-700"
+                    title="Clear checked words"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -840,7 +1316,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               </button>
 
               {playStatus && (
-                <span className="text-xs font-semibold text-emerald-900 bg-[#EEF4DF] px-2.5 py-1 rounded-lg border border-[#B6CDA2]">
+                <span className="text-xs font-semibold text-emerald-900 bg-[#EEF4DF] px-2.5 py-1 rounded-lg border border-[#B6CDA2] font-mono-tabular">
                   {playStatus} ({currentPlaySec}s)
                 </span>
               )}
@@ -932,7 +1408,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                           type="button"
                           onClick={() =>
                             updatePart(idx, {
-                              endSec: Number(Math.max(part.startSec + 0.3, currentPlaySec).toFixed(2)),
+                              endSec: Number(Math.max(part.startSec + 0.25, currentPlaySec).toFixed(2)),
                             })
                           }
                           title="Capture current playing time as End"
@@ -1030,9 +1506,22 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 <span>سجّل صوتك واحفظه للنص · My Voice Memory</span>
               </h3>
               <p className="text-[11px] text-stone-600 mt-0.5">
-                Record or upload your own voice reciting this Ayah or a selected word phrase. Choosing “My Voice” on the Home Mushaf will automatically replay your matching recording!
+                Studio mic mode preserves stretched Madd vowels &amp; Ghunnah without browser noise-gate cutoffs.
               </p>
             </div>
+
+            {/* Madd/Ghunnah Raw Audio Preservation Toggle */}
+            <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#EEF4DF] border border-[#B6CDA2]/70 cursor-pointer text-[11px]">
+              <input
+                type="checkbox"
+                checked={preserveMaddRawMic}
+                onChange={(e) => setPreserveMaddRawMic(e.target.checked)}
+                className="rounded border-[#B6CDA2] text-emerald-800"
+              />
+              <span className="font-semibold text-emerald-950">
+                Preserve Madd &amp; Ghunnah (Raw Studio Mic — Disables Noise Gate)
+              </span>
+            </label>
 
             {/* Target Scope: Full Ayah vs Selected Words */}
             <div className="flex items-center gap-1.5">
@@ -1196,6 +1685,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                         onClick={async () => {
                           const next = await deleteVoiceMapping(vm.id);
                           onVoiceMappingsChange(next);
+                          if (firebaseUser) {
+                            deleteVoiceRecordingFromCloud(firebaseUser, vm.id).catch(() => {});
+                          }
                         }}
                         className="p-1.5 rounded-lg bg-white border border-red-200 text-red-700 hover:bg-red-50"
                         title="Delete recording"

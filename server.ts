@@ -17,9 +17,32 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production' || !hasDist) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: false,
+        hmr: false,
+      },
       appType: 'spa',
     });
+
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (result?.code) {
+          const patched = result.code.replace(
+            /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+            'const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });'
+          );
+          res.setHeader('Content-Type', 'application/javascript');
+          res.send(patched);
+          return;
+        }
+      } catch {
+        // Fallback to Vite middleware
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distPath));

@@ -1,0 +1,280 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentUserExistsAndOwned(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Blueprint Validation Helpers
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'email', 'displayName', 'quranFontSize', 'englishFontSize',
+          'tarteelEmbedUrl', 'customMushafTitle', 'customMushafOffset', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && (!data.keys().hasAny(['quranFontSize']) || (data.quranFontSize is number && data.quranFontSize >= 14 && data.quranFontSize <= 72))
+        && (!data.keys().hasAny(['englishFontSize']) || (data.englishFontSize is number && data.englishFontSize >= 8 && data.englishFontSize <= 36))
+        && (!data.keys().hasAny(['tarteelEmbedUrl']) || (data.tarteelEmbedUrl is string && data.tarteelEmbedUrl.size() <= 500))
+        && (!data.keys().hasAny(['customMushafTitle']) || (data.customMushafTitle is string && data.customMushafTitle.size() <= 160))
+        && (!data.keys().hasAny(['customMushafOffset']) || (data.customMushafOffset is number && data.customMushafOffset >= -604 && data.customMushafOffset <= 604));
+    }
+
+    function isValidRevisionQuarter(data, userId) {
+      return data.keys().hasAll(['ownerId', 'quarterNumber', 'completedMask', 'totalDone', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'quarterNumber', 'completedMask', 'totalDone', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.quarterNumber is int && data.quarterNumber >= 1 && data.quarterNumber <= 240
+        && data.completedMask is string && data.completedMask.size() == 50 && data.completedMask.matches('^[01]{50}$')
+        && data.totalDone is int && data.totalDone >= 0 && data.totalDone <= 50
+        && (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    function isValidVoiceRecording(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'label', 'surah', 'ayah', 'mimeType', 'durationSec', 'audioBase64', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'label', 'surah', 'ayah', 'wordStart', 'wordEnd', 'arabicSnippet',
+          'mimeType', 'durationSec', 'audioBase64', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 180
+        && data.surah is int && data.surah >= 1 && data.surah <= 114
+        && data.ayah is int && data.ayah >= 1 && data.ayah <= 286
+        && (!data.keys().hasAny(['wordStart']) || (data.wordStart is int && data.wordStart >= -1 && data.wordStart <= 300))
+        && (!data.keys().hasAny(['wordEnd']) || (data.wordEnd is int && data.wordEnd >= -1 && data.wordEnd <= 300))
+        && (!data.keys().hasAny(['arabicSnippet']) || (data.arabicSnippet is string && data.arabicSnippet.size() <= 1500))
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 3600
+        && data.audioBase64 is string && data.audioBase64.size() >= 1 && data.audioBase64.size() <= 700000;
+    }
+
+    function isValidDivisionPreset(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'surah', 'ayah', 'reciterId', 'orderMode', 'loopCount', 'parts', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'surah', 'ayah', 'reciterId', 'orderMode', 'loopCount', 'parts', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 180
+        && data.surah is int && data.surah >= 1 && data.surah <= 114
+        && data.ayah is int && data.ayah >= 1 && data.ayah <= 286
+        && data.reciterId is string && data.reciterId.size() <= 100
+        && data.orderMode in ['sequential', 'cumulative', 'single']
+        && data.loopCount is string && data.loopCount.size() >= 1 && data.loopCount.size() <= 16
+        && data.parts is list && data.parts.size() <= 40
+        && (data.parts.size() == 0 || data.parts[0] is map);
+    }
+
+    function isValidPlaylist(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'segments', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'segments', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 180
+        && data.segments is list && data.segments.size() <= 100
+        && (data.segments.size() == 0 || data.segments[0] is map);
+    }
+
+    function isValidMushafPageAnnotation(data, userId) {
+      return data.keys().hasAll(['ownerId', 'pageNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'pageNumber', 'highlightDataUrl', 'inkDataUrl', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 604
+        && (!data.keys().hasAny(['highlightDataUrl']) || (data.highlightDataUrl is string && data.highlightDataUrl.size() <= 450000))
+        && (!data.keys().hasAny(['inkDataUrl']) || (data.inkDataUrl is string && data.inkDataUrl.size() <= 450000));
+    }
+
+    // Connection health verification document (read-only)
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // Private User Root Profile (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'quranFontSize', 'englishFontSize',
+          'tarteelEmbedUrl', 'customMushafTitle', 'customMushafOffset', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      // 1/4 Hizb 50x Revision Grid Progress
+      match /revisionQuarters/{quarterId} {
+        allow get: if isValidId(userId) && isValidId(quarterId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(quarterId)
+          && isVerifiedOwner(userId)
+          && isValidRevisionQuarter(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(quarterId)
+          && isVerifiedOwner(userId)
+          && isValidRevisionQuarter(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().quarterNumber == existing().quarterNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'completedMask', 'totalDone', 'notes', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(quarterId) && isVerifiedOwner(userId);
+      }
+
+      // Personal Voice Recordings
+      match /voiceRecordings/{voiceId} {
+        allow get: if isValidId(userId) && isValidId(voiceId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(voiceId)
+          && isVerifiedOwner(userId)
+          && isValidVoiceRecording(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(voiceId)
+          && isVerifiedOwner(userId)
+          && isValidVoiceRecording(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label', 'wordStart', 'wordEnd', 'arabicSnippet', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(voiceId) && isVerifiedOwner(userId);
+      }
+
+      // Audio Division Presets
+      match /divisionPresets/{presetId} {
+        allow get: if isValidId(userId) && isValidId(presetId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(presetId)
+          && isVerifiedOwner(userId)
+          && isValidDivisionPreset(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(presetId)
+          && isVerifiedOwner(userId)
+          && isValidDivisionPreset(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'reciterId', 'orderMode', 'loopCount', 'parts', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(presetId) && isVerifiedOwner(userId);
+      }
+
+      // Custom Recitation Playlists
+      match /playlists/{playlistId} {
+        allow get: if isValidId(userId) && isValidId(playlistId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(playlistId)
+          && isVerifiedOwner(userId)
+          && isValidPlaylist(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(playlistId)
+          && isVerifiedOwner(userId)
+          && isValidPlaylist(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'segments', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(playlistId) && isVerifiedOwner(userId);
+      }
+
+      // Page Ink & Highlighter Annotations
+      match /mushafPages/{pageId} {
+        allow get: if isValidId(userId) && isValidId(pageId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(pageId)
+          && isVerifiedOwner(userId)
+          && isValidMushafPageAnnotation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(pageId)
+          && isVerifiedOwner(userId)
+          && isValidMushafPageAnnotation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().pageNumber == existing().pageNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'highlightDataUrl', 'inkDataUrl', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(pageId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

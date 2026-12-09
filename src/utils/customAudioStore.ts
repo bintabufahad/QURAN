@@ -45,6 +45,16 @@ export async function getAudioBlobUrl(id: string): Promise<string | null> {
   });
 }
 
+export async function getAudioBlob(id: string): Promise<Blob | null> {
+  const db = await openAudioDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).get(id);
+    req.onsuccess = () => resolve((req.result as Blob) || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function deleteAudioBlob(id: string): Promise<void> {
   const db = await openAudioDb();
   return new Promise((resolve, reject) => {
@@ -54,6 +64,10 @@ export async function deleteAudioBlob(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export const saveCustomAudioBlob = saveAudioBlob;
+export const getCustomAudioBlob = getAudioBlob;
+export const deleteCustomAudioBlob = deleteAudioBlob;
 
 export function loadCustomAudioMeta(): CustomAudioSource[] {
   try {

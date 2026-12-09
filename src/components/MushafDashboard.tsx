@@ -20,8 +20,8 @@ import {
   Redo2,
   Maximize2,
   Minimize2,
-  Type,
   Scissors,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   AyahLinguisticsResponse,
@@ -51,6 +51,7 @@ interface MushafDashboardProps {
   layoutMode?: DashboardLayoutMode;
   activePlayingAyahKey?: string | null;
   voiceMappings?: CustomVoiceMapping[];
+  externalJump?: { page: number; ayahKey?: string; nonce: number } | null;
   onOpenCreateRecitation: () => void;
   onOpenAudioDivision?: (ayahKey: string) => void;
 }
@@ -65,6 +66,7 @@ type PageCanvasSnapshot = { highlight?: string; ink?: string };
 
 const QURAN_FONT_SIZE_KEY = 'bayan_quran_font_size_v1';
 const ENGLISH_FONT_SIZE_KEY = 'bayan_english_font_size_v1';
+const SWIPE_RTL_KEY = 'bayan_swipe_rtl_v1';
 
 function loadNumericPref(key: string, fallback: number, min: number, max: number): number {
   if (typeof window === 'undefined') return fallback;
@@ -256,6 +258,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   layoutMode = 'landscape',
   activePlayingAyahKey,
   voiceMappings = [],
+  externalJump = null,
   onOpenCreateRecitation,
   onOpenAudioDivision,
 }) => {
@@ -265,27 +268,42 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   const [verses, setVerses] = useState<QuranVerse[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Continuous Word-by-Word Surah state
+  const [wbwSurahId, setWbwSurahId] = useState<number>(1);
+  const [wbwSurahVerses, setWbwSurahVerses] = useState<QuranVerse[]>([]);
+  const [loadingWbwSurah, setLoadingWbwSurah] = useState(false);
+
   const [v4FontReady, setV4FontReady] = useState<boolean>(loadedFontPages.has(page));
   const [tajweedEnabled, setTajweedEnabled] = useState(true);
   const [wbwOnMushaf, setWbwOnMushaf] = useState(false);
+  const [swipeRtl, setSwipeRtl] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return localStorage.getItem(SWIPE_RTL_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const touchSwipeRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  // Independent Font Sizes for WBW View, Tarteel View, and Translations/Tafsir
+  // Independent Font Sizes applied consistently across 15-Line Mushaf, WBW Text View, Tarteel, & Translations
   const [quranFontSize, setQuranFontSize] = useState<number>(() =>
-    loadNumericPref(QURAN_FONT_SIZE_KEY, 28, 18, 54)
+    loadNumericPref(QURAN_FONT_SIZE_KEY, 26, 18, 56)
   );
   const [englishFontSize, setEnglishFontSize] = useState<number>(() =>
-    loadNumericPref(ENGLISH_FONT_SIZE_KEY, 13, 10, 24)
+    loadNumericPref(ENGLISH_FONT_SIZE_KEY, 13, 10, 26)
   );
-  const [showFontSettings, setShowFontSettings] = useState(false);
+  const [showMushafSettings, setShowMushafSettings] = useState(false);
 
   useEffect(() => {
     try {
       localStorage.setItem(QURAN_FONT_SIZE_KEY, String(quranFontSize));
       localStorage.setItem(ENGLISH_FONT_SIZE_KEY, String(englishFontSize));
+      localStorage.setItem(SWIPE_RTL_KEY, String(swipeRtl));
     } catch {
       // ignore
     }
-  }, [quranFontSize, englishFontSize]);
+  }, [quranFontSize, englishFontSize, swipeRtl]);
 
   // Dual-Layer Annotation Canvas State + Undo/Redo History:
   const [activeTool, setActiveTool] = useState<AnnotationTool>('none');
@@ -500,6 +518,32 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   const selectedSurahChapter =
     chapters.find((c) => c.id === (selectedSurahNum || 1)) || activeChapter;
 
+  const wbwChapter =
+    chapters.find((c) => c.id === wbwSurahId) || activeChapter;
+
+  // Handle jump requests from Revision tracker or external callers
+  useEffect(() => {
+    if (!externalJump) return;
+    const clampedPage = Math.max(1, Math.min(604, externalJump.page || 1));
+    setPage(clampedPage);
+    if (externalJump.ayahKey) {
+      setSelectedAyahKey(externalJump.ayahKey);
+      const s = Number(externalJump.ayahKey.split(':')[0]);
+      if (s >= 1 && s <= 114) {
+        setWbwSurahId(s);
+      }
+    }
+  }, [externalJump]);
+
+  // Keep WBW Surah aligned with current active Mushaf chapter when switching into WBW view
+  const prevModeRef = useRef<MushafViewMode>(mushafMode);
+  useEffect(() => {
+    if (mushafMode === 'wbw' && prevModeRef.current !== 'wbw') {
+      setWbwSurahId(activeChapter.id || 1);
+    }
+    prevModeRef.current = mushafMode;
+  }, [mushafMode, activeChapter.id]);
+
   useEffect(() => {
     if (layoutMode === 'quarter') return;
     ensureQbsmlFontStyle();
@@ -559,6 +603,39 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       cancelled = true;
     };
   }, [page, layoutMode, pendingJumpCoord]);
+
+  // Load whole Surah verses for continuous scrollable Word-by-Word (`كلمة بكلمة`) view
+  useEffect(() => {
+    if (mushafMode !== 'wbw' || layoutMode === 'quarter') return;
+    const targetSurah = Math.max(1, Math.min(114, wbwSurahId || 1));
+    const cached = surahVersesCacheRef.current.get(targetSurah);
+    if (cached && cached.length > 0) {
+      setWbwSurahVerses(cached);
+      setLoadingWbwSurah(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingWbwSurah(true);
+    fetch(`/api/surah/${targetSurah}/verses`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (cancelled) return;
+        const list: QuranVerse[] = Array.isArray(d.verses) ? d.verses : [];
+        if (list.length > 0) {
+          surahVersesCacheRef.current.set(targetSurah, list);
+        }
+        setWbwSurahVerses(list);
+        setLoadingWbwSurah(false);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadingWbwSurah(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mushafMode, wbwSurahId, layoutMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -636,7 +713,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     return { byLine, surahHeaderAtLine, lineNumbers };
   }, [verses, chapters]);
 
-  // Dynamically compute exact font size so ALL 15 lines + Surah banners fit inside the Mushaf box with ZERO scroll
+  // Dynamically compute exact font size for 15-line fit at default 26px, and scale smoothly with quranFontSize
   const mushafFontMetrics = useMemo(() => {
     let visualUnits = 0;
     let maxWordsInLine = 6;
@@ -661,11 +738,14 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     const byHeight = Math.floor(perRowHeight * (wbwOnMushaf ? 0.44 : 0.6));
     const byWidth = Math.floor(availW / Math.max(15.5, maxWordsInLine * 1.48));
 
-    const glyphPx = Math.max(11, Math.min(28, Math.min(byHeight, byWidth)));
-    const headerPx = Math.max(11, Math.min(21, Math.floor(glyphPx * 0.85)));
+    const baseGlyphPx = Math.max(11, Math.min(28, Math.min(byHeight, byWidth)));
+    const sizeScale = quranFontSize / 26;
+    const glyphPx = Math.max(10, Math.min(60, Math.round(baseGlyphPx * sizeScale)));
+    const headerPx = Math.max(11, Math.min(40, Math.round(glyphPx * 0.85)));
+    const wbwLabelPx = Math.max(7.5, Math.min(18, Math.round(englishFontSize * 0.66)));
 
-    return { glyphPx, headerPx };
-  }, [mushafLines, sheetSize, wbwOnMushaf]);
+    return { glyphPx, headerPx, wbwLabelPx, allowScroll: quranFontSize > 26 };
+  }, [mushafLines, sheetSize, wbwOnMushaf, quranFontSize, englishFontSize]);
 
   // Dual-canvas persistence + Undo/Redo history across page turns & resizes
   const captureCurrentSnapshot = useCallback((): PageCanvasSnapshot => {
@@ -1365,11 +1445,55 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     setSelectedAyahKey(`${targetSurah}:${targetAyah}`);
     setSelectedWordIndex(targetWord || null);
     setPendingJumpCoord({ surah: targetSurah, ayah: targetAyah, wordIndex: targetWord });
+    setWbwSurahId(targetSurah);
     syncPageIfNeeded(targetSurah, targetAyah);
   };
 
-  // Reusable Panel: Full-Page KFGQPC V4 Mushaf Card (with WBW View, My Mushaf Upload, Tarteel View, Font Size & Maximize)
-  const renderMushafCard = (compactHeader = false) => (
+  const handleSheetTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (
+      activeTool !== 'none' ||
+      (mushafMode !== 'mushaf' && mushafMode !== 'custom') ||
+      e.touches.length !== 1
+    ) {
+      touchSwipeRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    touchSwipeRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  };
+
+  const handleSheetTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchSwipeRef.current;
+    touchSwipeRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Date.now() - start.time;
+
+    if (dt > 750 || Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.35) {
+      return;
+    }
+
+    const goNext = swipeRtl ? dx > 0 : dx < 0;
+    if (goNext) {
+      setPage((p) => Math.min(604, p + 1));
+    } else {
+      setPage((p) => Math.max(1, p - 1));
+    }
+  };
+
+  const mushafModeShortLabel =
+    mushafMode === 'mushaf'
+      ? 'المصحف'
+      : mushafMode === 'wbw'
+      ? 'كلمة بكلمة'
+      : mushafMode === 'custom'
+      ? 'مصحفي'
+      : 'تسميع';
+
+  // Reusable Panel: Full-Page KFGQPC V4 Mushaf Card (Streamlined Header: Settings ⚙️ + Page/Surah Skip + Maximize)
+  const renderMushafCard = (_compactHeader = false) => (
     <section
       className={`${
         mushafMaximized
@@ -1377,163 +1501,84 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           : 'min-w-0 w-full h-full min-h-0 relative'
       } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2 sm:p-2.5 shadow-2xl flex flex-col overflow-hidden`}
     >
-      {/* Fixed-Height Single-Line Mushaf Header Bar */}
+      {/* Ultra-Clean Mushaf Header Bar: Single ⚙️ Settings + Skip Buttons + Maximize */}
       <div
         dir="rtl"
-        className="h-[38px] shrink-0 flex items-center justify-between gap-1 pb-1.5 mb-1 border-b border-[#B6CDA2]/40 text-xs text-stone-900 overflow-x-auto custom-scrollbar whitespace-nowrap"
+        className="h-[38px] shrink-0 flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#B6CDA2]/40 text-xs text-stone-900"
       >
-        <div className="flex items-center gap-1 min-w-0 shrink-0">
-          {/* Nav Mode Selector: Surah | Juz | Page */}
-          <select
-            aria-label="طريقة التصفح · Navigate by"
-            value={navMode}
-            onChange={(e) => setNavMode(e.target.value as NavMode)}
-            className="bg-[#EEF4DF] text-stone-900 border border-[#B6CDA2] rounded-lg px-1 py-1 text-[10px] font-bold focus:outline-none shrink-0"
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowMushafSettings((s) => !s)}
+            title="المصحف والإعدادات · Navigation, View Mode & Text Sizes"
+            aria-label="Mushaf Settings"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
+              showMushafSettings
+                ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                : 'bg-white border-[#B6CDA2] text-stone-900 hover:bg-[#B6CDA2]/25'
+            }`}
           >
-            <option value="surah">سورة · Surah</option>
-            <option value="juz">جزء · Juz</option>
-            <option value="page">صفحة · Page</option>
-          </select>
+            <Settings className="w-3.5 h-3.5 text-emerald-800" />
+            <span>الإعدادات</span>
+          </button>
 
-          {/* Dynamic Scrollable Jump Selector */}
-          {navMode === 'surah' && (
-            <select
-              aria-label="اختر السورة"
-              value={activeChapter.id}
-              onChange={(e) => {
-                const ch = chapters.find((c) => c.id === Number(e.target.value));
-                if (ch) setPage(ch.pages[0]);
-              }}
-              className={`${
-                compactHeader && !mushafMaximized ? 'w-[86px]' : 'w-[125px]'
-              } truncate bg-white text-stone-900 border border-[#B6CDA2] rounded-lg px-1.5 py-1 text-[10.5px] font-bold focus:outline-none shrink-0`}
-            >
-              {chapters.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.id}. {ch.name_arabic} ({ch.name_simple})
-                </option>
-              ))}
-            </select>
-          )}
+          <span className="truncate font-ar text-[12px] font-bold text-emerald-950">
+            {mushafModeShortLabel} ·{' '}
+            {mushafMode === 'wbw' ? wbwChapter.name_arabic : activeChapter.name_arabic}
+          </span>
+        </div>
 
-          {navMode === 'juz' && (
-            <select
-              aria-label="اختر الجزء"
-              value={activeJuz}
-              onChange={(e) => {
-                const j = Number(e.target.value);
-                const startPg = JUZ_START_PAGES[j - 1];
-                if (startPg) setPage(startPg);
-              }}
-              className={`${
-                compactHeader && !mushafMaximized ? 'w-[86px]' : 'w-[125px]'
-              } truncate bg-white text-stone-900 border border-[#B6CDA2] rounded-lg px-1.5 py-1 text-[10.5px] font-bold focus:outline-none shrink-0`}
-            >
-              {JUZ_START_PAGES.map((pg, idx) => (
-                <option key={idx + 1} value={idx + 1}>
-                  الجزء {idx + 1} · Juz {idx + 1} (p.{pg})
-                </option>
-              ))}
-            </select>
-          )}
-
-          {navMode === 'page' && (
-            <select
-              aria-label="اختر الصفحة"
-              value={page}
-              onChange={(e) => setPage(Number(e.target.value))}
-              className={`${
-                compactHeader && !mushafMaximized ? 'w-[86px]' : 'w-[125px]'
-              } truncate bg-white text-stone-900 border border-[#B6CDA2] rounded-lg px-1.5 py-1 text-[10.5px] font-bold focus:outline-none shrink-0`}
-            >
-              {Array.from({ length: 604 }, (_, idx) => idx + 1).map((pg) => (
-                <option key={pg} value={pg}>
-                  صفحة {pg} · Page {pg}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* Mushaf Display Mode: Mushaf | WBW View | My Mushaf | Tarteel */}
-          <select
-            aria-label="عرض المصحف · View Mode"
-            value={mushafMode}
-            onChange={(e) => setMushafMode(e.target.value as MushafViewMode)}
-            className="bg-emerald-800 text-white border border-emerald-900 rounded-lg px-1.5 py-1 text-[10px] font-bold focus:outline-none shrink-0"
-          >
-            <option value="mushaf">المصحف · 15-Line</option>
-            <option value="wbw">كلمة بكلمة · WBW View</option>
-            <option value="custom">مصحفي · My Mushaf</option>
-            <option value="tarteel">تسميع · Tarteel</option>
-          </select>
-
-          {mushafMode === 'mushaf' && (
+        <div className="flex items-center gap-1 shrink-0" dir="ltr">
+          {mushafMode === 'wbw' ? (
             <>
               <button
                 type="button"
-                onClick={() => setWbwOnMushaf((v) => !v)}
-                title="إظهار الترجمة كلمة بكلمة أسفل كلمات المصحف · Toggle Inline WBW"
-                className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg border text-[10px] font-bold transition-colors shrink-0 ${
-                  wbwOnMushaf
-                    ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
-                    : 'bg-white border-[#B6CDA2]/70 text-stone-800 hover:bg-[#B6CDA2]/20'
-                }`}
+                onClick={() => setWbwSurahId((s) => Math.max(1, s - 1))}
+                disabled={wbwSurahId <= 1}
+                aria-label="Previous Surah"
+                className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
               >
-                <Languages className="w-3 h-3" />
-                <span>WBW</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-
+              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[48px] text-center">
+                S.{wbwSurahId}/114
+              </span>
               <button
                 type="button"
-                onClick={() => setTajweedEnabled((t) => !t)}
-                className={`px-1.5 py-1 rounded-lg border text-[10px] font-bold transition-colors shrink-0 ${
-                  tajweedEnabled
-                    ? 'bg-emerald-800 border-emerald-800 text-white'
-                    : 'bg-white border-[#B6CDA2]/70 text-stone-700'
-                }`}
+                onClick={() => setWbwSurahId((s) => Math.min(114, s + 1))}
+                disabled={wbwSurahId >= 114}
+                aria-label="Next Surah"
+                className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
               >
-                تجويد
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1}
+                aria-label="Previous Mushaf Page"
+                className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[50px] text-center">
+                {page}/604
+              </span>
+              <button
+                type="button"
+                onClick={() => setPage((p) => Math.min(604, p + 1))}
+                disabled={page >= 604}
+                aria-label="Next Mushaf Page"
+                className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowFontSettings((s) => !s)}
-            title="Quran Arabic & English Text Sizes"
-            className={`inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg border text-[10px] font-bold transition-colors shrink-0 ${
-              showFontSettings
-                ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
-                : 'bg-white border-[#B6CDA2]/70 text-stone-800 hover:bg-[#B6CDA2]/20'
-            }`}
-          >
-            <Type className="w-3 h-3" />
-            <span>A±</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0" dir="ltr">
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={page <= 1}
-            aria-label="Previous Mushaf Page"
-            className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-          <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[48px] text-center">
-            {page}/604
-          </span>
-          <button
-            type="button"
-            onClick={() => setPage((p) => Math.min(604, p + 1))}
-            disabled={page >= 604}
-            aria-label="Next Mushaf Page"
-            className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-900 hover:bg-[#B6CDA2]/25 disabled:opacity-40"
-          >
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
           <button
             type="button"
             onClick={() => setMushafMaximized((m) => !m)}
@@ -1541,59 +1586,273 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             aria-label="Toggle Mushaf fullscreen"
             className="p-1 rounded-lg border border-[#B6CDA2] bg-white text-stone-800 hover:bg-[#B6CDA2]/25"
           >
-            {mushafMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {mushafMaximized ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
       </div>
 
-      {/* Independent Quran & English Font Size Popover */}
-      {showFontSettings && (
-        <div className="absolute top-12 left-3 z-40 w-64 rounded-xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-2xl p-3 text-xs text-stone-900 space-y-2.5">
-          <div className="flex items-center justify-between pb-1 border-b border-[#B6CDA2]/50">
-            <span className="font-bold text-emerald-950">Text Size Controls</span>
+      {/* Unified Mushaf Settings Popover (All Modes, Navigation, Toggles & Sizing Inside One Menu) */}
+      {showMushafSettings && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-12 right-2.5 z-40 w-[calc(100%-20px)] max-w-[330px] max-h-[82vh] overflow-y-auto custom-scrollbar rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-2xl p-3 text-xs text-stone-900 space-y-3"
+        >
+          <div className="flex items-center justify-between pb-1.5 border-b border-[#B6CDA2]/50">
+            <span className="font-bold text-emerald-950 flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-800" />
+              <span>إعدادات المصحف · Mushaf Settings</span>
+            </span>
             <button
               type="button"
-              onClick={() => setShowFontSettings(false)}
+              onClick={() => setShowMushafSettings(false)}
               className="p-0.5 rounded hover:bg-[#B6CDA2]/30"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* 1. View Mode */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span>Quran Text Size (WBW / Tarteel)</span>
-              <span className="font-mono-tabular text-emerald-800">{quranFontSize}px</span>
+            <div className="text-[10.5px] font-bold text-stone-700">عرض المصحف · View Mode</div>
+            <div className="grid grid-cols-2 gap-1">
+              {(
+                [
+                  { id: 'mushaf', label: 'المصحف' },
+                  { id: 'wbw', label: 'كلمة بكلمة' },
+                  { id: 'custom', label: 'مصحفي' },
+                  { id: 'tarteel', label: 'تسميع' },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => {
+                    setMushafMode(mode.id);
+                    if (mode.id === 'wbw') {
+                      setWbwSurahId(activeChapter.id || 1);
+                    }
+                  }}
+                  className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                    mushafMode === mode.id
+                      ? 'bg-emerald-800 border-emerald-900 text-white'
+                      : 'bg-white border-[#B6CDA2] text-stone-800 hover:bg-[#B6CDA2]/20'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
             </div>
-            <input
-              type="range"
-              min={18}
-              max={54}
-              value={quranFontSize}
-              onChange={(e) => setQuranFontSize(Number(e.target.value))}
-              className="w-full accent-emerald-800"
-            />
           </div>
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span>English Translation Size</span>
-              <span className="font-mono-tabular text-emerald-800">{englishFontSize}px</span>
+
+          {/* 2. Navigate By Surah / Juz / Page */}
+          <div className="space-y-1.5 bg-white p-2 rounded-xl border border-[#B6CDA2]/60">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10.5px] font-bold text-stone-700">الانتقال · Navigate By</span>
+              <div className="flex items-center gap-0.5 bg-[#EEF4DF] p-0.5 rounded-lg border border-[#B6CDA2]/70">
+                {(['surah', 'juz', 'page'] as NavMode[]).map((nm) => (
+                  <button
+                    key={nm}
+                    type="button"
+                    onClick={() => setNavMode(nm)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold capitalize ${
+                      navMode === nm ? 'bg-[#B6CDA2] text-black' : 'text-stone-700'
+                    }`}
+                  >
+                    {nm}
+                  </button>
+                ))}
+              </div>
             </div>
-            <input
-              type="range"
-              min={10}
-              max={24}
-              value={englishFontSize}
-              onChange={(e) => setEnglishFontSize(Number(e.target.value))}
-              className="w-full accent-emerald-800"
-            />
+
+            {navMode === 'surah' && (
+              <select
+                aria-label="اختر السورة"
+                value={mushafMode === 'wbw' ? wbwSurahId : activeChapter.id}
+                onChange={(e) => {
+                  const sid = Number(e.target.value);
+                  const ch = chapters.find((c) => c.id === sid);
+                  setWbwSurahId(sid);
+                  if (ch) setPage(ch.pages[0]);
+                }}
+                className="w-full bg-[#FCF9F0] text-stone-900 border border-[#B6CDA2] rounded-lg px-2 py-1.5 text-[11px] font-bold focus:outline-none"
+              >
+                {chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.id}. {ch.name_arabic} ({ch.name_simple})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {navMode === 'juz' && (
+              <select
+                aria-label="اختر الجزء"
+                value={activeJuz}
+                onChange={(e) => {
+                  const j = Number(e.target.value);
+                  const startPg = JUZ_START_PAGES[j - 1];
+                  if (startPg) setPage(startPg);
+                }}
+                className="w-full bg-[#FCF9F0] text-stone-900 border border-[#B6CDA2] rounded-lg px-2 py-1.5 text-[11px] font-bold focus:outline-none"
+              >
+                {JUZ_START_PAGES.map((pg, idx) => (
+                  <option key={idx + 1} value={idx + 1}>
+                    الجزء {idx + 1} · Juz {idx + 1} (Page {pg})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {navMode === 'page' && (
+              <select
+                aria-label="اختر الصفحة"
+                value={page}
+                onChange={(e) => setPage(Number(e.target.value))}
+                className="w-full bg-[#FCF9F0] text-stone-900 border border-[#B6CDA2] rounded-lg px-2 py-1.5 text-[11px] font-bold focus:outline-none"
+              >
+                {Array.from({ length: 604 }, (_, idx) => idx + 1).map((pg) => (
+                  <option key={pg} value={pg}>
+                    صفحة {pg} · Page {pg}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* 3. Mushaf Reading & Swipe Toggles */}
+          <div className="flex flex-wrap gap-1.5">
+            {mushafMode === 'mushaf' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setWbwOnMushaf((v) => !v)}
+                  className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border text-[10.5px] font-bold transition-colors ${
+                    wbwOnMushaf
+                      ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                      : 'bg-white border-[#B6CDA2] text-stone-800 hover:bg-[#B6CDA2]/20'
+                  }`}
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  <span>Inline WBW</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTajweedEnabled((t) => !t)}
+                  className={`flex-1 px-2 py-1.5 rounded-lg border text-[10.5px] font-bold transition-colors ${
+                    tajweedEnabled
+                      ? 'bg-emerald-800 border-emerald-800 text-white'
+                      : 'bg-white border-[#B6CDA2] text-stone-700'
+                  }`}
+                >
+                  تجويد {tajweedEnabled ? 'ON' : 'OFF'}
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSwipeRtl((v) => !v)}
+              title="Change touch swipe direction for turning Mushaf pages"
+              className="w-full px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[10.5px] font-bold text-stone-800 hover:bg-[#B6CDA2]/20"
+            >
+              Swipe Pages: {swipeRtl ? 'Arabic RTL Book (→ Next)' : 'Standard LTR (← Next)'}
+            </button>
+          </div>
+
+          {/* 4. Working Quran & English Font Sizes */}
+          <div className="space-y-2 bg-white p-2.5 rounded-xl border border-[#B6CDA2]/60">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span>Quran Text Size</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setQuranFontSize((s) => Math.max(18, s - 2))}
+                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
+                  >
+                    −
+                  </button>
+                  <span className="font-mono-tabular text-emerald-800 w-9 text-center">
+                    {quranFontSize}px
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuranFontSize((s) => Math.min(56, s + 2))}
+                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={18}
+                max={56}
+                value={quranFontSize}
+                onChange={(e) => setQuranFontSize(Number(e.target.value))}
+                className="w-full accent-emerald-800"
+              />
+              {quranFontSize !== 26 && (
+                <button
+                  type="button"
+                  onClick={() => setQuranFontSize(26)}
+                  className="text-[10px] font-bold text-emerald-800 hover:underline"
+                >
+                  Reset to Fit-Page Default (26px)
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1 pt-1 border-t border-stone-200/80">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span>English Translation Size</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEnglishFontSize((s) => Math.max(10, s - 1))}
+                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
+                  >
+                    −
+                  </button>
+                  <span className="font-mono-tabular text-emerald-800 w-9 text-center">
+                    {englishFontSize}px
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEnglishFontSize((s) => Math.min(26, s + 1))}
+                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={26}
+                value={englishFontSize}
+                onChange={(e) => setEnglishFontSize(Number(e.target.value))}
+                className="w-full accent-emerald-800"
+              />
+            </div>
           </div>
         </div>
       )}
 
-      {/* Mushaf Sheet Frame — Fits Whole Page + Annotation Canvases */}
+      {/* Mushaf Sheet Frame — Swipeable Page / Continuous Text WBW + Annotation Canvases */}
       <div
         ref={sheetRef}
-        className="mushaf-sheet relative flex-1 min-h-0 w-full rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] px-2.5 sm:px-4 py-1 flex flex-col justify-between overflow-hidden"
+        onTouchStart={handleSheetTouchStart}
+        onTouchEnd={handleSheetTouchEnd}
+        className={`mushaf-sheet relative flex-1 min-h-0 w-full rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] px-2.5 sm:px-4 py-1 flex flex-col ${
+          mushafMode === 'mushaf' && mushafFontMetrics.allowScroll
+            ? 'justify-start overflow-y-auto overflow-x-hidden custom-scrollbar'
+            : 'justify-between overflow-hidden'
+        }`}
       >
         {/* Highlighter Layer (z-[15] + mix-blend-multiply keeps BOTH 15-line DOM & opaque PDF/Images 100% readable) */}
         <canvas
@@ -1635,17 +1894,54 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             </div>
           )
         ) : mushafMode === 'wbw' ? (
-          loading ? (
+          loadingWbwSurah ? (
             <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 text-stone-600">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-700" />
-              <span className="text-xs font-medium">جاري تحميل عرض كلمة بكلمة…</span>
+              <span className="text-xs font-medium">
+                جاري تحميل السورة ({wbwChapter.name_arabic}) كلمة بكلمة…
+              </span>
             </div>
           ) : (
             <div className="relative z-10 flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-3 py-2 pr-1">
-              {verses.map((v) => {
+              {/* Surah Header Banner inside continuous WBW View */}
+              <div className="rounded-xl border border-[#B6CDA2] bg-[#EFE6CE] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    dir="rtl"
+                    className="font-quran text-lg font-bold text-stone-900"
+                  >
+                    سُورَةُ {wbwChapter.name_arabic}
+                  </span>
+                  <span className="text-xs font-bold text-emerald-950">
+                    ({wbwChapter.name_simple} · {wbwSurahVerses.length} Ayahs)
+                  </span>
+                </div>
+                <select
+                  aria-label="Choose Surah for Word-by-Word Reading"
+                  value={wbwSurahId}
+                  onChange={(e) => {
+                    const sid = Number(e.target.value);
+                    setWbwSurahId(sid);
+                    const ch = chapters.find((c) => c.id === sid);
+                    if (ch) setPage(ch.pages[0]);
+                  }}
+                  className="bg-white border border-[#B6CDA2] rounded-lg px-2 py-1 text-xs font-bold text-stone-900"
+                >
+                  {chapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.id}. {ch.name_arabic} — {ch.name_simple}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {wbwSurahVerses.map((v) => {
                 const isSelected = selectedAyahKey === v.verse_key;
                 const [vS, vA] = v.verse_key.split(':').map(Number);
-                const fullTrans = cleanTranslationText(v.translations?.[0]?.text);
+                const fullTrans = cleanTranslationText(
+                  v.translations?.find((t) => t.resource_id === 20)?.text ||
+                    v.translations?.[0]?.text
+                );
                 let spokenPos = 0;
 
                 return (
@@ -1655,19 +1951,19 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                     className={`rounded-xl border p-3 space-y-2 transition-colors ${
                       isSelected
                         ? 'bg-white border-emerald-700 shadow-xs'
-                        : 'bg-white/75 border-[#B6CDA2]/60 hover:bg-white'
+                        : 'bg-white/80 border-[#B6CDA2]/60 hover:bg-white'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#B6CDA2]/30 text-[11px]">
                       <span className="font-mono-tabular font-bold px-2 py-0.5 rounded bg-[#EEF4DF] border border-[#B6CDA2] text-emerald-950">
                         {v.verse_key}
                       </span>
-                      <span className="text-[10.5px] text-stone-500">
+                      <span className="text-[10px] text-stone-500">
                         Tap word for Root & All Occurrences
                       </span>
                     </div>
 
-                    <div dir="rtl" className="flex flex-wrap gap-2">
+                    <div dir="rtl" className="flex flex-wrap gap-2 items-start">
                       {v.words.map((w) => {
                         if (w.char_type_name === 'end') {
                           return (
@@ -1686,10 +1982,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                         return (
                           <div
                             key={w.id}
-                            className={`flex flex-col items-center rounded-xl p-2 border transition-colors ${
+                            className={`flex flex-col items-center rounded-xl px-2 py-1.5 border transition-colors ${
                               isWordSel
                                 ? 'bg-[#B6CDA2]/45 border-emerald-800'
-                                : 'bg-[#FCF9F0] border-[#B6CDA2]/70 hover:bg-[#B6CDA2]/20'
+                                : 'bg-[#FCF9F0] border-[#B6CDA2]/65 hover:bg-[#B6CDA2]/20'
                             }`}
                           >
                             <div className="flex items-center gap-1">
@@ -1730,7 +2026,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                             <span
                               dir="ltr"
                               style={{ fontSize: `${englishFontSize}px` }}
-                              className="font-semibold text-emerald-950 text-center leading-tight max-w-[140px]"
+                              className="font-semibold text-emerald-950 text-center leading-tight max-w-[155px]"
                             >
                               {w.translation?.text || '—'}
                             </span>
@@ -1761,8 +2057,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         ) : (
           <div
             dir="rtl"
-            className={`relative z-10 flex-1 min-h-0 flex flex-col ${
-              page <= 2 ? 'justify-center gap-2' : 'justify-evenly'
+            className={`relative z-10 ${
+              mushafFontMetrics.allowScroll
+                ? 'flex flex-col gap-1.5 py-1'
+                : `flex-1 min-h-0 flex flex-col ${page <= 2 ? 'justify-center gap-2' : 'justify-evenly'}`
             } ${tajweedEnabled ? 'tajweed-enabled' : ''}`}
           >
             {mushafLines.lineNumbers.map((lineNum) => {
@@ -1896,7 +2194,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                             {wbwOnMushaf && wbwText && (
                               <span
                                 dir="ltr"
-                                className="text-[8px] leading-[1.05] font-sans font-semibold text-emerald-900 max-w-[54px] truncate"
+                                style={{ fontSize: `${mushafFontMetrics.wbwLabelPx}px` }}
+                                className="leading-[1.05] font-sans font-semibold text-emerald-900 max-w-[60px] truncate"
                               >
                                 {wbwText}
                               </span>

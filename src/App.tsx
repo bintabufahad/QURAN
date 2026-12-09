@@ -2,7 +2,9 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { Cloud, CloudOff } from 'lucide-react';
 import {
   Chapter,
   CustomAudioSource,
@@ -15,28 +17,60 @@ import { RecitationBuilder } from './components/RecitationBuilder';
 import { RecitationPlayerBar } from './components/RecitationPlayerBar';
 import { ResearchMatrixView } from './components/ResearchMatrixView';
 import { AudioDivisionView } from './components/AudioDivisionView';
+import { HizbRevisionView } from './components/HizbRevisionView';
+import { StorageBackupModal } from './components/StorageBackupModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PistachioParticles } from './components/PistachioParticles';
+import { auth, testConnection } from './firebase';
 import { loadCustomAudioMeta } from './utils/customAudioStore';
-import { loadVoiceMappings } from './utils/audioDivisionStore';
+import { loadDividedAyahPresets, loadVoiceMappings } from './utils/audioDivisionStore';
+import {
+  deletePlaylistFromCloud,
+  ensureUserProfileDoc,
+  loadAllRevisionQuartersFromCloud,
+  loadLocalPlaylists,
+  loadLocalRevisionMasks,
+  loadPlaylistsFromCloud,
+  QuarterMaskMap,
+  requestBrowserPersistentStorage,
+  saveLocalPlaylists,
+  syncPlaylistToCloud,
+  syncRevisionQuarterToCloud,
+  syncVoiceRecordingsFromCloud,
+} from './utils/cloudSyncStore';
 
-type ActiveView = 'dashboard' | 'recitation-builder' | 'audio-division' | 'sources';
+type ActiveView = 'dashboard' | 'revision' | 'recitation-builder' | 'audio-division' | 'sources';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [reciters, setReciters] = useState<ReciterProfile[]>([]);
-  const [savedPlaylists, setSavedPlaylists] = useState<CustomRecitationConfig[]>([]);
+  const [savedPlaylists, setSavedPlaylists] = useState<CustomRecitationConfig[]>(() =>
+    loadLocalPlaylists()
+  );
   const [customAudioSources, setCustomAudioSources] = useState<CustomAudioSource[]>(() =>
     loadCustomAudioMeta()
   );
   const [voiceMappings, setVoiceMappings] = useState<CustomVoiceMapping[]>(() =>
     loadVoiceMappings()
   );
+  const [revisionMasks, setRevisionMasks] = useState<QuarterMaskMap>(() =>
+    loadLocalRevisionMasks()
+  );
   const [divisionSeedAyahKey, setDivisionSeedAyahKey] = useState<string>('1:1');
   const [activeRecitationConfig, setActiveRecitationConfig] =
     useState<CustomRecitationConfig | null>(null);
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(0);
   const [activePlayingAyahKey, setActivePlayingAyahKey] = useState<string | null>(null);
+  const [externalJump, setExternalJump] = useState<{
+    page: number;
+    ayahKey?: string;
+    nonce: number;
+  } | null>(null);
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [showStorageModal, setShowStorageModal] = useState(false);
 
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -45,7 +79,44 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.remove('dark');
+    requestBrowserPersistentStorage().catch(() => {});
+    testConnection().catch(() => {});
   }, []);
+
+  const runCloudSync = useCallback(async (user: User) => {
+    setSyncingCloud(true);
+    try {
+      await ensureUserProfileDoc(user);
+      const localMasks = loadLocalRevisionMasks();
+      // Push any local-only quarters before pulling union
+      for (const [k, mask] of Object.entries(localMasks)) {
+        const qNum = Number(k);
+        if (qNum >= 1 && qNum <= 240 && typeof mask === 'string') {
+          await syncRevisionQuarterToCloud(user, qNum, mask).catch(() => {});
+        }
+      }
+      const [mergedMasks, mergedVoices, mergedPlaylists] = await Promise.all([
+        loadAllRevisionQuartersFromCloud(user).catch(() => loadLocalRevisionMasks()),
+        syncVoiceRecordingsFromCloud(user).catch(() => loadVoiceMappings()),
+        loadPlaylistsFromCloud(user).catch(() => loadLocalPlaylists()),
+      ]);
+      setRevisionMasks(mergedMasks);
+      setVoiceMappings(mergedVoices);
+      setSavedPlaylists(mergedPlaylists);
+    } finally {
+      setSyncingCloud(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        runCloudSync(user).catch(() => {});
+      }
+    });
+    return () => unsub();
+  }, [runCloudSync]);
 
   useEffect(() => {
     const syncViewportIfNotEditing = () => {
@@ -95,31 +166,76 @@ export default function App() {
       .then((r) => r.json())
       .then((d) => {
         if (Array.isArray(d.playlists)) {
-          setSavedPlaylists(d.playlists);
+          const local = loadLocalPlaylists();
+          const byId = new Map<string, CustomRecitationConfig>(
+            local.map((p) => [p.id, p])
+          );
+          for (const p of d.playlists as CustomRecitationConfig[]) {
+            if (p?.id) byId.set(p.id, p);
+          }
+          const merged = Array.from(byId.values());
+          saveLocalPlaylists(merged);
+          setSavedPlaylists(merged);
         }
       })
       .catch(() => {});
   }, []);
 
   const handleSavePlaylist = async (config: CustomRecitationConfig) => {
-    const res = await fetch('/api/recitations/playlists', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setSavedPlaylists(data.playlists || []);
+    const id = config.id || `rec-${Date.now()}`;
+    const savedItem: CustomRecitationConfig = {
+      ...config,
+      id,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextLocal = [savedItem, ...savedPlaylists.filter((p) => p.id !== id)];
+    saveLocalPlaylists(nextLocal);
+    setSavedPlaylists(nextLocal);
+
+    if (firebaseUser) {
+      syncPlaylistToCloud(firebaseUser, savedItem).catch(() => {});
+    }
+
+    try {
+      const res = await fetch('/api/recitations/playlists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(savedItem),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.playlists)) {
+          const byId = new Map<string, CustomRecitationConfig>(
+            nextLocal.map((p) => [p.id, p])
+          );
+          for (const p of data.playlists as CustomRecitationConfig[]) {
+            if (p?.id && !byId.has(p.id)) byId.set(p.id, p);
+          }
+          const merged = Array.from(byId.values());
+          saveLocalPlaylists(merged);
+          setSavedPlaylists(merged);
+        }
+      }
+    } catch {
+      // localStorage + Firestore keep playlists preserved offline or across redeploys
     }
   };
 
   const handleDeletePlaylist = async (id: string) => {
-    const res = await fetch(`/api/recitations/playlists/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setSavedPlaylists(data.playlists || []);
+    const nextLocal = savedPlaylists.filter((p) => p.id !== id);
+    saveLocalPlaylists(nextLocal);
+    setSavedPlaylists(nextLocal);
+
+    if (firebaseUser) {
+      deletePlaylistFromCloud(firebaseUser, id).catch(() => {});
+    }
+
+    try {
+      await fetch(`/api/recitations/playlists/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // ignore network error
     }
   };
 
@@ -129,7 +245,20 @@ export default function App() {
     setActiveView('dashboard');
   };
 
+  const handleBackupImported = useCallback(() => {
+    setRevisionMasks(loadLocalRevisionMasks());
+    setVoiceMappings(loadVoiceMappings());
+    setSavedPlaylists(loadLocalPlaylists());
+    if (firebaseUser) {
+      runCloudSync(firebaseUser).catch(() => {});
+    }
+  }, [firebaseUser, runCloudSync]);
+
   const hideTopHeader = activeView === 'dashboard' && effectiveLayout === 'quarter';
+  const quartersStartedCount = useMemo(
+    () => Object.values(revisionMasks).filter((m) => typeof m === 'string' && m.includes('1')).length,
+    [revisionMasks]
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-black text-stone-900 relative overflow-x-hidden">
@@ -139,7 +268,7 @@ export default function App() {
       {/* Slim Top Navigation Bar (hidden automatically in 1/4th Split Mode to maximize space) */}
       {!hideTopHeader && (
         <header className="sticky top-0 z-40 border-b border-[#B6CDA2]/25 bg-black/80 backdrop-blur-md">
-          <div className="max-w-[1720px] mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-3 overflow-x-auto custom-scrollbar">
+          <div className="max-w-[1720px] mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-2 overflow-x-auto custom-scrollbar">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
@@ -148,7 +277,7 @@ export default function App() {
               بيان المصحف · Bayan Al-Mushaf
             </button>
 
-            <nav className="flex items-center gap-1.5 sm:gap-2.5 text-xs shrink-0">
+            <nav className="flex items-center gap-1 sm:gap-2 text-xs shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveView('dashboard')}
@@ -159,6 +288,17 @@ export default function App() {
                 }`}
               >
                 المصحف
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('revision')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'revision'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                المراجعة · Revision
               </button>
               <button
                 type="button"
@@ -193,6 +333,28 @@ export default function App() {
               >
                 المصادر
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowStorageModal(true)}
+                title="Cloud Sync & Portable Backup"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  firebaseUser
+                    ? 'border-emerald-500/60 bg-emerald-950/70 text-[#B6CDA2] hover:bg-emerald-900'
+                    : 'border-stone-700 bg-stone-900/70 text-stone-300 hover:text-white'
+                }`}
+              >
+                {firebaseUser ? (
+                  <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5 text-stone-400" />
+                )}
+                <span className="hidden md:inline">
+                  {syncingCloud ? 'Syncing…' : firebaseUser ? 'Synced' : 'Backup'}
+                </span>
+              </button>
+
+              <PWAInstallButton />
             </nav>
           </div>
         </header>
@@ -207,12 +369,27 @@ export default function App() {
             layoutMode={effectiveLayout}
             activePlayingAyahKey={activePlayingAyahKey}
             voiceMappings={voiceMappings}
+            externalJump={externalJump}
             onOpenCreateRecitation={() => setActiveView('recitation-builder')}
             onOpenAudioDivision={(ayahKey) => {
               setDivisionSeedAyahKey(ayahKey);
               setActiveView('audio-division');
             }}
           />
+        )}
+
+        {activeView === 'revision' && (
+          <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-3">
+            <HizbRevisionView
+              revisionMasks={revisionMasks}
+              onChangeRevisionMasks={setRevisionMasks}
+              firebaseUser={firebaseUser}
+              onJumpToMushafPage={(pageNumber, ayahKey) => {
+                setExternalJump({ page: pageNumber, ayahKey, nonce: Date.now() });
+                setActiveView('dashboard');
+              }}
+            />
+          </div>
         )}
 
         {activeView === 'recitation-builder' && (
@@ -253,6 +430,7 @@ export default function App() {
               initialAyahKey={divisionSeedAyahKey}
               voiceMappings={voiceMappings}
               onVoiceMappingsChange={setVoiceMappings}
+              firebaseUser={firebaseUser}
             />
           </div>
         )}
@@ -289,7 +467,23 @@ export default function App() {
           }}
         />
       )}
+
+      <StorageBackupModal
+        isOpen={showStorageModal}
+        onClose={() => setShowStorageModal(false)}
+        firebaseUser={firebaseUser}
+        syncingCloud={syncingCloud}
+        onTriggerCloudSync={() => (firebaseUser ? runCloudSync(firebaseUser) : Promise.resolve())}
+        onBackupImported={handleBackupImported}
+        counts={{
+          quartersStarted: quartersStartedCount,
+          voiceClips: voiceMappings.length,
+          presets: loadDividedAyahPresets().length,
+          playlists: savedPlaylists.length,
+        }}
+      />
+
+      <OfflineIndicator />
     </div>
   );
 }
-

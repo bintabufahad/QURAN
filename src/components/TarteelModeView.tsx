@@ -1,6 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Mic, Square, Eye, EyeOff, RotateCcw, Sparkles, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
+import {
+  Mic,
+  Square,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Sparkles,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  Link2,
+  ExternalLink,
+} from 'lucide-react';
 import { QuranVerse, TarteelVerifyResponse } from '../types/quran';
+
+// Paste Tarteel's official browser embed URL here in the future if they release one:
+export const DEFAULT_TARTEEL_EMBED_URL = '';
+const TARTEEL_EMBED_STORAGE_KEY = 'bayan_tarteel_embed_url_v1';
 
 interface TarteelModeViewProps {
   verses: QuranVerse[];
@@ -61,6 +77,20 @@ export const TarteelModeView: React.FC<TarteelModeViewProps> = ({
   const [verifyingAi, setVerifyingAi] = useState(false);
   const [verifyResult, setVerifyResult] = useState<TarteelVerifyResponse | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+
+  const [embedUrl, setEmbedUrl] = useState<string>(() => {
+    if (DEFAULT_TARTEEL_EMBED_URL) return DEFAULT_TARTEEL_EMBED_URL;
+    if (typeof window !== 'undefined') {
+      try {
+        return localStorage.getItem(TARTEEL_EMBED_STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  });
+  const [embedDraft, setEmbedDraft] = useState(embedUrl);
+  const [showEmbedConfig, setShowEmbedConfig] = useState(false);
 
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -256,7 +286,19 @@ export const TarteelModeView: React.FC<TarteelModeViewProps> = ({
       .map((w) => w.text_uthmani);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            channelCount: 1,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       const recorder = new MediaRecorder(stream);
       chunksRef.current = [];
 
@@ -398,51 +440,134 @@ export const TarteelModeView: React.FC<TarteelModeViewProps> = ({
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
-        </div>
 
-        <span className="text-[10px] text-stone-600">
-          Built-in Hifz tracker (Tarteel AI has no external public API)
-        </span>
+          <button
+            type="button"
+            onClick={() => setShowEmbedConfig((v) => !v)}
+            title="Configure future Tarteel browser embed link"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-bold text-[11px] ${
+              embedUrl || showEmbedConfig
+                ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                : 'bg-white border-[#B6CDA2] text-stone-800'
+            }`}
+          >
+            <Link2 className="w-3 h-3" />
+            <span>Embed Link</span>
+          </button>
+        </div>
       </div>
 
-      {(liveError || verifyError) && (
-        <div className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-center gap-1.5">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-          <span>{liveError || verifyError}</span>
-        </div>
-      )}
-
-      {liveTranscript && (
-        <div
-          dir="rtl"
-          className="shrink-0 px-3 py-1 rounded-lg bg-white border border-[#B6CDA2] text-xs font-corpus-label text-emerald-950 truncate"
-        >
-          المقروء: {liveTranscript}
-        </div>
-      )}
-
-      {verifyResult && (
-        <div className="shrink-0 px-3 py-2 rounded-xl bg-white border border-[#B6CDA2] text-xs space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-emerald-900 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Ayah {selectedAyahKey} Accuracy: {Math.round(verifyResult.accuracyPct || 0)}%
-            </span>
-            <span dir="rtl" className="text-stone-600 text-[11px] truncate">
-              {verifyResult.transcript}
-            </span>
+      {showEmbedConfig && (
+        <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white p-2.5 space-y-2 text-xs">
+          <div className="text-[11px] text-stone-600">
+            Paste a browser embed URL here if Tarteel releases web embedding (also configurable via <code className="font-mono text-[10px]">DEFAULT_TARTEEL_EMBED_URL</code> in code). Works responsively on mobile & tablet.
           </div>
-          {verifyResult.feedback && (
-            <p className="text-[11px] text-stone-700">{verifyResult.feedback}</p>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="url"
+              value={embedDraft}
+              onChange={(e) => setEmbedDraft(e.target.value)}
+              placeholder="https://app.tarteel.ai/..."
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const trimmed = embedDraft.trim();
+                setEmbedUrl(trimmed);
+                try {
+                  localStorage.setItem(TARTEEL_EMBED_STORAGE_KEY, trimmed);
+                } catch {
+                  // ignore
+                }
+                setShowEmbedConfig(false);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-800 text-white font-bold hover:bg-emerald-900"
+            >
+              Save Embed
+            </button>
+            {embedUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEmbedUrl('');
+                  setEmbedDraft('');
+                  try {
+                    localStorage.removeItem(TARTEEL_EMBED_STORAGE_KEY);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold"
+              >
+                Clear
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Veiled / Live-Tracked Mushaf Page */}
-      <div
-        dir="rtl"
-        className="flex-1 min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] p-3 sm:p-4"
-      >
+      {embedUrl ? (
+        <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-[#B6CDA2] bg-white overflow-hidden">
+          <div className="shrink-0 px-3 py-1.5 bg-[#EEF4DF] border-b border-[#B6CDA2]/60 flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-bold text-emerald-950 truncate">Embedded Browser View: {embedUrl}</span>
+            <a
+              href={embedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-emerald-800 font-bold hover:underline shrink-0"
+            >
+              <span>Open</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+          <iframe
+            src={embedUrl}
+            title="Embedded Tasmee / Tarteel Browser View"
+            allow="microphone; autoplay; fullscreen; clipboard-read; clipboard-write"
+            className="w-full flex-1 min-h-[340px] border-0 touch-auto"
+          />
+        </div>
+      ) : (
+        <>
+          {(liveError || verifyError) && (
+            <div className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-[11px] text-amber-950 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+              <span>{liveError || verifyError}</span>
+            </div>
+          )}
+
+          {liveTranscript && (
+            <div
+              dir="rtl"
+              className="shrink-0 px-3 py-1 rounded-lg bg-white border border-[#B6CDA2] text-xs font-corpus-label text-emerald-950 truncate"
+            >
+              المقروء: {liveTranscript}
+            </div>
+          )}
+
+          {verifyResult && (
+            <div className="shrink-0 px-3 py-2 rounded-xl bg-white border border-[#B6CDA2] text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Ayah {selectedAyahKey} Accuracy: {Math.round(verifyResult.accuracyPct || 0)}%
+                </span>
+                <span dir="rtl" className="text-stone-600 text-[11px] truncate">
+                  {verifyResult.transcript}
+                </span>
+              </div>
+              {verifyResult.feedback && (
+                <p className="text-[11px] text-stone-700">{verifyResult.feedback}</p>
+              )}
+            </div>
+          )}
+
+          {/* Veiled / Live-Tracked Mushaf Page */}
+          <div
+            dir="rtl"
+            className="flex-1 min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] p-3 sm:p-4"
+          >
         <div className="space-y-3">
           {verses.map((v) => {
             const isSelected = v.verse_key === selectedAyahKey;
@@ -507,6 +632,8 @@ export const TarteelModeView: React.FC<TarteelModeViewProps> = ({
           })}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

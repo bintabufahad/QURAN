@@ -1,0 +1,281 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user workspace settings, typography sizes, and optional Tarteel web embed URL.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "quranFontSize": {
+          "type": "number"
+        },
+        "englishFontSize": {
+          "type": "number"
+        },
+        "tarteelEmbedUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "customMushafTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "customMushafOffset": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "RevisionQuarterProgress": {
+      "title": "RevisionQuarterProgress",
+      "description": "50-repetition (5 rows x 10 Roman numerals I-X) memorization revision state for one 1/4 Hizb quarter (1-240).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quarterNumber": {
+          "type": "number"
+        },
+        "completedMask": {
+          "type": "string",
+          "minLength": 50,
+          "maxLength": 50,
+          "pattern": "^[01]{50}$"
+        },
+        "totalDone": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "quarterNumber", "completedMask", "totalDone", "createdAt", "updatedAt"]
+    },
+    "VoiceRecordingEntry": {
+      "title": "VoiceRecordingEntry",
+      "description": "Personal recorded Quran voice clip mapped to an Ayah or word span for My Voice memory replay.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "surah": {
+          "type": "number"
+        },
+        "ayah": {
+          "type": "number"
+        },
+        "wordStart": {
+          "type": "number"
+        },
+        "wordEnd": {
+          "type": "number"
+        },
+        "arabicSnippet": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "audioBase64": {
+          "type": "string",
+          "maxLength": 700000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "label", "surah", "ayah", "mimeType", "durationSec", "audioBase64", "createdAt", "updatedAt"]
+    },
+    "DivisionPresetEntry": {
+      "title": "DivisionPresetEntry",
+      "description": "Saved Ayah word-split & repeat preset from Audio Division Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "surah": {
+          "type": "number"
+        },
+        "ayah": {
+          "type": "number"
+        },
+        "reciterId": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "orderMode": {
+          "type": "string",
+          "enum": ["sequential", "cumulative", "single"]
+        },
+        "loopCount": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "parts": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "surah", "ayah", "reciterId", "orderMode", "loopCount", "parts", "createdAt", "updatedAt"]
+    },
+    "RecitationPlaylistEntry": {
+      "title": "RecitationPlaylistEntry",
+      "description": "Saved multi-reciter custom recitation playlist.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "segments": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "segments", "createdAt", "updatedAt"]
+    },
+    "MushafPageAnnotation": {
+      "title": "MushafPageAnnotation",
+      "description": "Saved Mushaf page highlighter and pen ink canvas layers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pageNumber": {
+          "type": "number"
+        },
+        "highlightDataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "inkDataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "pageNumber", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and display preferences keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/revisionQuarters/{quarterId}": {
+      "schema": { "$ref": "#/entities/RevisionQuarterProgress" },
+      "description": "Per-quarter 5x10 Roman numeral revision checkboxes for each 1/4 Hizb (1-240)."
+    },
+    "/users/{userId}/voiceRecordings/{voiceId}": {
+      "schema": { "$ref": "#/entities/VoiceRecordingEntry" },
+      "description": "User's personal Quran recitation voice recordings synced under Firestore doc limits."
+    },
+    "/users/{userId}/divisionPresets/{presetId}": {
+      "schema": { "$ref": "#/entities/DivisionPresetEntry" },
+      "description": "Saved Ayah Audio Division & word-loop presets."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/RecitationPlaylistEntry" },
+      "description": "User's multi-reciter custom recitation playlists."
+    },
+    "/users/{userId}/mushafPages/{pageId}": {
+      "schema": { "$ref": "#/entities/MushafPageAnnotation" },
+      "description": "Per-page highlighter and ink pen annotations."
+    }
+  }
+}

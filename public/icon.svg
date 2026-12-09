@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0B130D" />
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#B6CDA2" stroke-width="14" />
+  <!-- Rotated 8-point Islamic Rub al-Hizb star -->
+  <rect x="136" y="136" width="240" height="240" rx="22" fill="#182C1E" stroke="#B6CDA2" stroke-width="12" />
+  <rect x="136" y="136" width="240" height="240" rx="22" transform="rotate(45 256 256)" fill="#182C1E" stroke="#B6CDA2" stroke-width="12" />
+  <!-- Open Mushaf Center Book -->
+  <path d="M174 202 Q215 190 256 212 Q297 190 338 202 L338 312 Q297 300 256 322 Q215 300 174 312 Z" fill="#FCF9F0" stroke="#0B130D" stroke-width="6" stroke-linejoin="round" />
+  <line x1="256" y1="212" x2="256" y2="322" stroke="#182C1E" stroke-width="5" />
+  <line x1="194" y1="234" x2="238" y2="234" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+  <line x1="194" y1="258" x2="238" y2="258" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+  <line x1="194" y1="282" x2="234" y2="282" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+  <line x1="274" y1="234" x2="318" y2="234" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+  <line x1="274" y1="258" x2="318" y2="258" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+  <line x1="278" y1="282" x2="318" y2="282" stroke="#5A7247" stroke-width="5" stroke-linecap="round" />
+</svg>
