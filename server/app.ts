@@ -91,6 +91,15 @@ async function fetchRawQuranComPage(rawPage: number): Promise<any[]> {
   return allVerses;
 }
 
+const V2_CHAPTER_PAGE_OVERRIDES: Record<number, [number, number]> = {
+  80: [585, 586],
+  84: [589, 590],
+  88: [592, 593],
+  90: [594, 595],
+  94: [596, 597],
+  96: [597, 598],
+};
+
 export function createApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
@@ -107,9 +116,16 @@ export function createApp(): express.Express {
     try {
       if (!chaptersCache) {
         const data = await fetchQuranComJson('https://api.quran.com/api/v4/chapters?language=en');
+        if (Array.isArray(data?.chapters)) {
+          data.chapters = data.chapters.map((ch: any) => {
+            const override = V2_CHAPTER_PAGE_OVERRIDES[Number(ch?.id)];
+            return override ? { ...ch, pages: override } : ch;
+          });
+        }
         chaptersCache = data;
       }
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.json(chaptersCache);
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Failed to load chapters' });
@@ -139,7 +155,7 @@ export function createApp(): express.Express {
           for (const v of list) {
             if (!v || !v.verse_key || !Array.isArray(v.words)) continue;
             const wordsOnPage = v.words
-              .filter((w: any) => (w.v2_page || w.page_number) === page)
+              .filter((w: any) => Number(w.v2_page || w.page_number) === page)
               .sort((a: any, b: any) => Number(a.position || 0) - Number(b.position || 0));
 
             if (wordsOnPage.length === 0) continue;
@@ -160,9 +176,10 @@ export function createApp(): express.Express {
           return aa - ba;
         });
 
-        mushafPageCache.set(page, { verses: orderedVerses, page });
+        mushafPageCache.set(page, { verses: orderedVerses, page, layoutVersion: 'v2-15line' });
       }
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.json(mushafPageCache.get(page));
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Failed to load Mushaf page' });

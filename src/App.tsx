@@ -229,7 +229,7 @@ export default function App() {
   }, [viewport]);
 
   useEffect(() => {
-    fetch('/api/chapters')
+    fetch('/api/chapters?v=v2-15line', { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => setChapters(d.chapters || []))
       .catch(() => {});

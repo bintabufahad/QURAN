@@ -61,13 +61,29 @@ export const CustomMushafView: React.FC<CustomMushafViewProps> = ({ madaniPage }
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => {
-      setBoxSize({ w: el.clientWidth, h: el.clientHeight });
+    let rafId = 0;
+
+    const applySize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setBoxSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     };
-    update();
-    const ro = new ResizeObserver(update);
+
+    const scheduleSize = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        applySize();
+      });
+    };
+
+    applySize();
+    const ro = new ResizeObserver(scheduleSize);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [meta]);
 
   // Render PDF page scaled cleanly to fit box with zero scroll

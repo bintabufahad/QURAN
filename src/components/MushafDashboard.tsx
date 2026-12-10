@@ -425,6 +425,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     ayah: number;
     wordIndex: number;
   } | null>(null);
+  const pendingJumpCoordRef = useRef(pendingJumpCoord);
+  useEffect(() => {
+    pendingJumpCoordRef.current = pendingJumpCoord;
+  }, [pendingJumpCoord]);
   const [ayahLing, setAyahLing] = useState<AyahLinguisticsResponse | null>(null);
   const [loadingLing, setLoadingLing] = useState(false);
   const [graphMaximized, setGraphMaximized] = useState(false);
@@ -710,6 +714,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
   useEffect(() => {
     if (layoutMode === 'quarter') return;
+    let cancelled = false;
     ensureQbsmlFontStyle();
     ensurePageFontStyle(page);
     if (page > 1) ensurePageFontStyle(page - 1);
@@ -722,30 +727,52 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         .load(`24px 'QCF_V4_P${page}'`)
         .then(() => {
           loadedFontPages.add(page);
-          setV4FontReady(true);
+          if (!cancelled) setV4FontReady(true);
         })
         .catch(() => {});
 
       document.fonts.load(`28px 'QCF4_QBSML'`).catch(() => {});
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [page, layoutMode]);
 
   useEffect(() => {
     if (layoutMode === 'quarter') return;
     let cancelled = false;
     setLoading(true);
-    fetch(`/api/mushaf/page/${page}`)
+    setVerses([]);
+    fetch(`/api/mushaf/page/${page}?v=v2-15line`, { cache: 'no-store' })
       .then((r) => r.json())
       .then((data) => {
         if (!cancelled) {
-          const loadedVerses: QuranVerse[] = data.verses || [];
+          const rawVerses: QuranVerse[] = Array.isArray(data?.verses) ? data.verses : [];
+          // Enforce strict V2 page slicing & monotonic Surah/Ayah/word order so verses can never mix
+          const loadedVerses: QuranVerse[] = rawVerses
+            .map((v) => ({
+              ...v,
+              words: (v.words || [])
+                .filter((w) => !w.v2_page || Number(w.v2_page) === page)
+                .sort((a, b) => Number(a.position || 0) - Number(b.position || 0)),
+            }))
+            .filter((v) => v.words.length > 0)
+            .sort((a, b) => {
+              const [as, aa] = String(a.verse_key).split(':').map(Number);
+              const [bs, ba] = String(b.verse_key).split(':').map(Number);
+              if (as !== bs) return as - bs;
+              return aa - ba;
+            });
+
           setVerses(loadedVerses);
           setLoading(false);
-          if (pendingJumpCoord) {
-            const jumpKey = `${pendingJumpCoord.surah}:${pendingJumpCoord.ayah}`;
+          const pending = pendingJumpCoordRef.current;
+          if (pending) {
+            const jumpKey = `${pending.surah}:${pending.ayah}`;
             if (loadedVerses.some((v) => v.verse_key === jumpKey)) {
               setSelectedAyahKey(jumpKey);
-              setSelectedWordIndex(pendingJumpCoord.wordIndex || null);
+              setSelectedWordIndex(pending.wordIndex || null);
               setPendingJumpCoord(null);
               return;
             }
@@ -766,7 +793,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [page, layoutMode, pendingJumpCoord]);
+  }, [page, layoutMode]);
 
   // Load whole Surah verses for continuous scrollable Nas (`النص`) view
   useEffect(() => {
@@ -879,18 +906,24 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     return { byLine, surahHeaderBeforeLine, lineNumbers };
   }, [verses, chapters]);
 
-  // Dynamically compute exact font size for 15-line fit at default 26px, and scale smoothly with quranFontSize
+  // Dynamically compute exact font size for 15-line fit at default 26px, and scroll cleanly if viewport is tight or user enlarges text
   const mushafFontMetrics = useMemo(() => {
     let visualUnits = 0;
     let maxWordsInLine = 6;
+    let headerCount = 0;
+    let bismillahCount = 0;
+    let rowCount = 0;
 
     for (const ln of mushafLines.lineNumbers) {
       const header = mushafLines.surahHeaderBeforeLine.get(ln);
       if (header) {
-        visualUnits += header.showBismillah ? 2.1 : 1.15;
+        headerCount++;
+        if (header.showBismillah) bismillahCount++;
+        visualUnits += header.showBismillah ? 2.35 : 1.25;
       }
       const entries = mushafLines.byLine.get(ln) || [];
       if (entries.length > 0) {
+        rowCount++;
         visualUnits += 1.0;
         if (entries.length > maxWordsInLine) maxWordsInLine = entries.length;
       }
@@ -901,15 +934,24 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     const availW = Math.max(200, sheetSize.width - 24);
 
     const perRowHeight = availH / units;
-    const byHeight = Math.floor(perRowHeight * 0.6);
-    const byWidth = Math.floor(availW / Math.max(15.5, maxWordsInLine * 1.48));
+    const byHeight = Math.floor(perRowHeight * 0.58);
+    const byWidth = Math.floor(availW / Math.max(16, maxWordsInLine * 1.62));
 
     const baseGlyphPx = Math.max(11, Math.min(28, Math.min(byHeight, byWidth)));
     const sizeScale = quranFontSize / 26;
     const glyphPx = Math.max(10, Math.min(60, Math.round(baseGlyphPx * sizeScale)));
     const headerPx = Math.max(11, Math.min(40, Math.round(glyphPx * 0.85)));
 
-    return { glyphPx, headerPx, allowScroll: quranFontSize > 26 };
+    const estimatedRequiredH =
+      rowCount * (glyphPx * 1.38 + 4) +
+      headerCount * (headerPx * 1.45 + 12) +
+      bismillahCount * (headerPx * 1.3 + 4);
+
+    return {
+      glyphPx,
+      headerPx,
+      allowScroll: quranFontSize > 26 || estimatedRequiredH > availH,
+    };
   }, [mushafLines, sheetSize, quranFontSize]);
 
   // Dual-canvas persistence + Undo/Redo history across page turns & resizes
@@ -1023,18 +1065,40 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     if (layoutMode === 'quarter') return;
     const sheet = sheetRef.current;
     if (!sheet || typeof ResizeObserver === 'undefined') return;
-    const updateSize = () => {
-      setSheetSize({
-        width: sheet.clientWidth,
-        height: sheet.clientHeight,
-      });
+
+    let rafId = 0;
+    let lastW = 0;
+    let lastH = 0;
+
+    const applySize = () => {
+      const w = sheet.clientWidth;
+      const h = sheet.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      setSheetSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h }
+      );
       saveCurrentCanvases(prevPageRef.current);
       restoreCanvasesForPage(prevPageRef.current);
     };
-    updateSize();
-    const ro = new ResizeObserver(updateSize);
+
+    const scheduleSize = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        applySize();
+      });
+    };
+
+    applySize();
+    const ro = new ResizeObserver(scheduleSize);
     ro.observe(sheet);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [layoutMode, mushafMaximized, mushafMode, saveCurrentCanvases, restoreCanvasesForPage]);
 
   const getPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>, canvas: HTMLCanvasElement) => {
@@ -2105,7 +2169,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         onTouchEnd={handleSheetTouchEnd}
         className={`mushaf-sheet relative flex-1 min-h-0 w-full rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] px-2.5 sm:px-4 py-1 flex flex-col ${
           mushafMode === 'mushaf' && mushafFontMetrics.allowScroll
-            ? 'justify-start overflow-y-auto overflow-x-hidden custom-scrollbar'
+            ? 'justify-start overflow-y-auto overflow-x-auto custom-scrollbar'
             : 'justify-between overflow-hidden'
         }`}
       >
@@ -2429,11 +2493,11 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
                   {lineEntries.length > 0 && (
                     <div
-                      className={`flex flex-nowrap items-center ${
+                      className={`shrink-0 flex flex-nowrap items-center ${
                         isShortCenteredLine
                           ? 'justify-center gap-x-[1.6cqw]'
                           : 'justify-between gap-x-[0.25cqw]'
-                      } border-b border-stone-300/30 last:border-b-0 min-w-0`}
+                      } py-[1px] border-b border-stone-300/30 last:border-b-0`}
                     >
                       {lineEntries.map(({ verse, word, verseWordIndex }) => {
                         const isAyahSelected = selectedAyahKey === verse.verse_key;
@@ -2503,7 +2567,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                               }
                             }}
                             title={wbwText || word.text_uthmani}
-                            className={`inline-flex flex-col items-center px-0.5 rounded transition-colors min-w-0 ${
+                            className={`shrink-0 inline-flex flex-col items-center px-0.5 rounded transition-colors ${
                               isWordSelected
                                 ? 'bg-[#B6CDA2]/70 ring-1 ring-emerald-800'
                                 : isAyahSelected

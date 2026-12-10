@@ -150,14 +150,28 @@ export const MushafReader: React.FC<MushafReaderProps> = ({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetch(`/api/mushaf/page/${page}`)
+    fetch(`/api/mushaf/page/${page}?v=v2-15line`, { cache: 'no-store' })
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then((data: { verses: QuranVerse[] }) => {
         if (!cancelled) {
-          setVerses(data.verses || []);
+          const cleanVerses = (data?.verses || [])
+            .map((v) => ({
+              ...v,
+              words: (v.words || [])
+                .filter((w) => !w.v2_page || Number(w.v2_page) === page)
+                .sort((a, b) => Number(a.position || 0) - Number(b.position || 0)),
+            }))
+            .filter((v) => v.words.length > 0)
+            .sort((a, b) => {
+              const [as, aa] = String(a.verse_key).split(':').map(Number);
+              const [bs, ba] = String(b.verse_key).split(':').map(Number);
+              if (as !== bs) return as - bs;
+              return aa - ba;
+            });
+          setVerses(cleanVerses);
           setLoading(false);
         }
       })
