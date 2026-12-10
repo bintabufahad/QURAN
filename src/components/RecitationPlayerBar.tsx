@@ -141,7 +141,7 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
               audioUrl: url,
               hasExactTiming: false,
             });
-            pendingSeekSec.current = 0;
+            pendingSeekSec.current = src.startOffsetSec ?? 0;
             return;
           }
         }
@@ -379,8 +379,19 @@ export const RecitationPlayerBar: React.FC<RecitationPlayerBarProps> = ({
       const currMs = audio.currentTime * 1000;
 
       if (resolved.isCustomAudio) {
-        const dur = audio.duration || 1;
-        setProgressPct(Math.min(100, (audio.currentTime / dur) * 100));
+        const segSrc = customAudioSources.find((s) => s.id === config.segments[segmentIdx]?.customAudioId);
+        const startOff = segSrc?.startOffsetSec ?? 0;
+        const endOff = segSrc?.endOffsetSec;
+        const totalSpan = endOff && endOff > startOff ? endOff - startOff : Math.max(1, (audio.duration || 1) - startOff);
+        setProgressPct(Math.max(0, Math.min(100, ((audio.currentTime - startOff) / totalSpan) * 100)));
+        if (endOff && endOff > startOff && audio.currentTime >= endOff - 0.1) {
+          if (segmentIdx < config.segments.length - 1) {
+            setSegmentIdx((i) => i + 1);
+          } else {
+            audio.pause();
+            setIsPlaying(false);
+          }
+        }
         return;
       }
 

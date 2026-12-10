@@ -1,13 +1,17 @@
 import React, { useRef } from 'react';
-import { Volume2 } from 'lucide-react';
-import { AyahLinguisticsResponse } from '../types/quran';
+import { Volume2, Bookmark, BookmarkCheck, BookOpen } from 'lucide-react';
+import { AyahLinguisticsResponse, WordMorphology } from '../types/quran';
 import { CORPUS_POS_COLOR } from './DependencyGraphCanvas';
+import { buildLearningWordId } from '../utils/cloudSyncStore';
 
 interface WordGrammarInspectorProps {
   data: AyahLinguisticsResponse;
   selectedWordIndex: number | null;
   onSelectWord: (wordIndex: number) => void;
   compact?: boolean;
+  savedWordIds?: Set<string>;
+  onToggleSaveWord?: (word: WordMorphology, ayahLing: AyahLinguisticsResponse) => void;
+  onInspectWordRoot?: (surah: number, ayah: number, wordIndex: number) => void;
 }
 
 function buildSequentialWbwAudioUrl(surah: number, ayah: number, wordIdx: number): string {
@@ -22,6 +26,9 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
   selectedWordIndex,
   onSelectWord,
   compact = false,
+  savedWordIds,
+  onToggleSaveWord,
+  onInspectWordRoot,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -57,7 +64,7 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
               التفصيل النحوي والصرفي لكلمات الآية (مدونة القرآن)
             </h3>
             <div className="text-[10px] text-stone-600">
-              Quran Corpus Word-by-Word Syntax & Morphology Breakdown ({data.words.length} words)
+              Quran Corpus Word-by-Word Syntax &amp; Morphology Breakdown ({data.words.length} words)
             </div>
           </div>
           <span className="text-[10px] text-stone-500">
@@ -70,7 +77,7 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="bg-[#EEF4DF] border-y border-[#B6CDA2] text-xs font-semibold text-stone-800">
-                <th className={compact ? 'py-1.5 px-2.5 w-[135px]' : 'py-2 px-4 w-[170px] sm:w-[200px]'}>
+                <th className={compact ? 'py-1.5 px-2.5 w-[145px]' : 'py-2 px-4 w-[180px] sm:w-[215px]'}>
                   <span>Translation</span>
                   <span className="block text-[10px] font-normal text-stone-600">
                     الترجمة والموضع
@@ -83,7 +90,7 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
                   </span>
                 </th>
                 <th className={compact ? 'py-1.5 px-2.5' : 'py-2 px-4'}>
-                  <span>Syntax & morphology</span>
+                  <span>Syntax &amp; morphology</span>
                   <span className="block text-[10px] font-normal text-stone-600">
                     التحليل النحوي والصرفي والإعراب
                   </span>
@@ -96,6 +103,9 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
                 const nonDetSegments = word.segments.filter((s) => s.pos !== 'DET');
                 const segCols = nonDetSegments.length > 0 ? nonDetSegments : word.segments;
                 const spokenIdx = idx + 1;
+                const isWordSaved =
+                  savedWordIds?.has(buildLearningWordId(word.surah, word.ayah, word.wordIndex)) ??
+                  false;
 
                 return (
                   <tr
@@ -105,10 +115,10 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
                       isSelected ? 'bg-[#B6CDA2]/25' : 'hover:bg-[#FCF9F0]'
                     }`}
                   >
-                    {/* Col 1: Location, Transliteration, WBW English Translation */}
+                    {/* Col 1: Location, Actions, Transliteration, WBW English Translation */}
                     <td className={`${compact ? 'py-2.5 px-2.5' : 'py-3.5 px-4'} align-middle`}>
                       <div className="flex flex-col items-start gap-0.5 leading-snug">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           <span className="text-[11px] font-mono-tabular text-stone-600">
                             ({word.location})
                           </span>
@@ -123,6 +133,44 @@ export const WordGrammarInspector: React.FC<WordGrammarInspectorProps> = ({
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                           </button>
+                          {onInspectWordRoot && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInspectWordRoot(word.surah, word.ayah, word.wordIndex);
+                              }}
+                              title="Root & Occurrences · الجذر ومواضعها"
+                              className="p-0.5 rounded text-stone-500 hover:text-emerald-800 transition-colors"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {onToggleSaveWord && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleSaveWord(word, data);
+                              }}
+                              title={
+                                isWordSaved
+                                  ? 'Remove from Learning Folder'
+                                  : 'Save to Learning Folder'
+                              }
+                              className={`p-0.5 rounded transition-colors ${
+                                isWordSaved
+                                  ? 'text-emerald-800 hover:text-red-700'
+                                  : 'text-stone-400 hover:text-emerald-800'
+                              }`}
+                            >
+                              {isWordSaved ? (
+                                <BookmarkCheck className="w-3.5 h-3.5" />
+                              ) : (
+                                <Bookmark className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         </div>
                         {word.transliteration && (
                           <span className="text-[11px] font-medium text-[#3B6EA5]">

@@ -69,6 +69,28 @@ async function fetchQuranComJson(url: string): Promise<any> {
   return res.json();
 }
 
+const rawMushafPageCache = new Map<number, any[]>();
+
+async function fetchRawQuranComPage(rawPage: number): Promise<any[]> {
+  if (rawMushafPageCache.has(rawPage)) {
+    return rawMushafPageCache.get(rawPage)!;
+  }
+  const allVerses: any[] = [];
+  let paginationPage = 1;
+  let totalPages = 1;
+  while (paginationPage <= totalPages) {
+    const url = `https://api.quran.com/api/v4/verses/by_page/${rawPage}?words=true&word_fields=code_v2,v2_page,text_uthmani,text_uthmani_tajweed,line_number,page_number,location&translations=20,203&translation_fields=text,resource_id&per_page=50&page=${paginationPage}`;
+    const data = await fetchQuranComJson(url);
+    if (Array.isArray(data?.verses)) {
+      allVerses.push(...data.verses);
+    }
+    totalPages = data?.pagination?.total_pages || 1;
+    paginationPage++;
+  }
+  rawMushafPageCache.set(rawPage, allVerses);
+  return allVerses;
+}
+
 export function createApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
@@ -103,9 +125,42 @@ export function createApp(): express.Express {
 
     try {
       if (!mushafPageCache.has(page)) {
-        const url = `https://api.quran.com/api/v4/verses/by_page/${page}?words=true&word_fields=code_v2,v2_page,text_uthmani,text_uthmani_tajweed,line_number,page_number,location&translations=20,203&translation_fields=text,resource_id&per_page=50`;
-        const data = await fetchQuranComJson(url);
-        mushafPageCache.set(page, data);
+        // Quran.com /verses/by_page/:p paginates by V1 (1405H) page_number, while
+        // QCF V4 glyphs & line_number follow V2 (1421H/1441H) v2_page boundaries.
+        // Gather candidate verses from [page-2 .. page+2] and slice strictly by word.v2_page === page.
+        const candidateRawPages: number[] = [];
+        for (let p = Math.max(1, page - 2); p <= Math.min(604, page + 2); p++) {
+          candidateRawPages.push(p);
+        }
+        const fetchedLists = await Promise.all(candidateRawPages.map((p) => fetchRawQuranComPage(p)));
+        const verseMap = new Map<string, any>();
+
+        for (const list of fetchedLists) {
+          for (const v of list) {
+            if (!v || !v.verse_key || !Array.isArray(v.words)) continue;
+            const wordsOnPage = v.words
+              .filter((w: any) => (w.v2_page || w.page_number) === page)
+              .sort((a: any, b: any) => Number(a.position || 0) - Number(b.position || 0));
+
+            if (wordsOnPage.length === 0) continue;
+            if (!verseMap.has(v.verse_key)) {
+              verseMap.set(v.verse_key, {
+                ...v,
+                page_number: page,
+                words: wordsOnPage,
+              });
+            }
+          }
+        }
+
+        const orderedVerses = Array.from(verseMap.values()).sort((a, b) => {
+          const [as, aa] = String(a.verse_key).split(':').map(Number);
+          const [bs, ba] = String(b.verse_key).split(':').map(Number);
+          if (as !== bs) return as - bs;
+          return aa - ba;
+        });
+
+        mushafPageCache.set(page, { verses: orderedVerses, page });
       }
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
       res.json(mushafPageCache.get(page));
@@ -300,14 +355,17 @@ export function createApp(): express.Express {
       const [rootData, quranVerseRes] = await Promise.all([
         getWordRootConcordance(surah, ayah, word, rootOverride),
         fetchQuranComJson(
-          `https://api.quran.com/api/v4/verses/by_key/${surah}:${ayah}?words=true&word_fields=text_uthmani,location`
+          `https://api.quran.com/api/v4/verses/by_key/${surah}:${ayah}?words=true&word_fields=text_uthmani,location,v2_page,page_number&fields=text_uthmani,page_number&translations=20,203&translation_fields=text,resource_id`
         ).catch(() => null),
       ]);
 
       let wbwTranslation = '';
       let transliteration = '';
       let wordAudioUrl: string | null = null;
-      const rawWords = quranVerseRes?.verse?.words;
+      let wordPageNumber: number | undefined;
+      let uthmaniWordText = '';
+      const verseObj = quranVerseRes?.verse;
+      const rawWords = verseObj?.words;
       if (Array.isArray(rawWords)) {
         let spokenPos = 0;
         for (const w of rawWords) {
@@ -316,6 +374,8 @@ export function createApp(): express.Express {
             if (spokenPos === word) {
               wbwTranslation = w.translation?.text || '';
               transliteration = w.transliteration?.text || '';
+              uthmaniWordText = w.text_uthmani || '';
+              wordPageNumber = Number(w.v2_page || w.page_number || verseObj?.page_number) || undefined;
               const sPad = String(surah).padStart(3, '0');
               const aPad = String(ayah).padStart(3, '0');
               const wPad = String(spokenPos).padStart(3, '0');
@@ -326,12 +386,29 @@ export function createApp(): express.Express {
         }
       }
 
+      const rawTranslations: Array<{ resource_id: number; text: string }> =
+        verseObj?.translations || [];
+      const cleanTrans = (raw: string) =>
+        raw
+          .replace(/<sup[^>]*>(\d+)<\/sup>/gi, ' [$1]')
+          .replace(/<[^>]+>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const sahihRaw = rawTranslations.find((t) => t.resource_id === 20)?.text || '';
+      const khanRaw = rawTranslations.find((t) => t.resource_id === 203)?.text || '';
+      const ayahTranslation = cleanTrans(sahihRaw || khanRaw || '');
+      const ayahTextUthmani = verseObj?.text_uthmani || '';
+
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
       res.json({
         ...rootData,
+        arabicWord: rootData.arabicWord || uthmaniWordText,
         wbwTranslation,
         transliteration,
         wordAudioUrl,
+        pageNumber: wordPageNumber || Number(verseObj?.page_number) || undefined,
+        ayahTextUthmani,
+        ayahTranslation,
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to compute word root concordance' });
@@ -590,11 +667,12 @@ export function createApp(): express.Express {
     try {
       if (!hizbQuarterMetaCache.has(q)) {
         const data = await fetchQuranComJson(
-          `https://api.quran.com/api/v4/verses/by_rub/${q}?per_page=1&words=false`
+          `https://api.quran.com/api/v4/verses/by_rub/${q}?per_page=1&words=true&word_fields=v2_page`
         );
         const firstVerse = data?.verses?.[0];
         const verseKey = firstVerse?.verse_key || '1:1';
         const [s, a] = verseKey.split(':').map(Number);
+        const v2Page = firstVerse?.words?.[0]?.v2_page || firstVerse?.page_number;
         hizbQuarterMetaCache.set(q, {
           quarterNumber: q,
           juz: Math.ceil(q / 8),
@@ -603,7 +681,7 @@ export function createApp(): express.Express {
           verseKey,
           surah: s || 1,
           ayah: a || 1,
-          pageNumber: Number(firstVerse?.page_number || 1),
+          pageNumber: Number(v2Page || 1),
         });
       }
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');

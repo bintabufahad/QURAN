@@ -11,6 +11,7 @@ import {
   CustomRecitationConfig,
   CustomVoiceMapping,
   ReciterProfile,
+  SavedLearningWord,
 } from './types/quran';
 import { MushafDashboard, DashboardLayoutMode } from './components/MushafDashboard';
 import { RecitationBuilder } from './components/RecitationBuilder';
@@ -18,6 +19,8 @@ import { RecitationPlayerBar } from './components/RecitationPlayerBar';
 import { ResearchMatrixView } from './components/ResearchMatrixView';
 import { AudioDivisionView } from './components/AudioDivisionView';
 import { HizbRevisionView } from './components/HizbRevisionView';
+import { TarteelModeView } from './components/TarteelModeView';
+import { LearningFolderView } from './components/LearningFolderView';
 import { StorageBackupModal } from './components/StorageBackupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PistachioParticles } from './components/PistachioParticles';
@@ -25,21 +28,36 @@ import { auth, testConnection } from './firebase';
 import { loadCustomAudioMeta } from './utils/customAudioStore';
 import { loadDividedAyahPresets, loadVoiceMappings } from './utils/audioDivisionStore';
 import {
+  deleteLearningWordFromCloud,
   deletePlaylistFromCloud,
   ensureUserProfileDoc,
   loadAllRevisionQuartersFromCloud,
+  loadLearningWordsFromCloud,
+  loadLocalLearningWords,
   loadLocalPlaylists,
   loadLocalRevisionMasks,
+  loadLocalTarteelEmbedUrl,
   loadPlaylistsFromCloud,
+  loadTarteelEmbedUrlFromCloud,
   QuarterMaskMap,
   requestBrowserPersistentStorage,
+  saveLocalLearningWords,
   saveLocalPlaylists,
+  saveLocalTarteelEmbedUrl,
+  syncLearningWordToCloud,
   syncPlaylistToCloud,
   syncRevisionQuarterToCloud,
+  syncTarteelEmbedUrlToCloud,
   syncVoiceRecordingsFromCloud,
 } from './utils/cloudSyncStore';
 
-type ActiveView = 'dashboard' | 'revision' | 'recitation-builder' | 'audio-division' | 'sources';
+type ActiveView =
+  | 'dashboard'
+  | 'revision'
+  | 'learning-folder'
+  | 'recitation-builder'
+  | 'audio-division'
+  | 'sources';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
@@ -57,6 +75,12 @@ export default function App() {
   const [revisionMasks, setRevisionMasks] = useState<QuarterMaskMap>(() =>
     loadLocalRevisionMasks()
   );
+  const [tarteelEmbedUrl, setTarteelEmbedUrl] = useState<string>(() =>
+    loadLocalTarteelEmbedUrl()
+  );
+  const [learningWords, setLearningWords] = useState<SavedLearningWord[]>(() =>
+    loadLocalLearningWords()
+  );
   const [divisionSeedAyahKey, setDivisionSeedAyahKey] = useState<string>('1:1');
   const [activeRecitationConfig, setActiveRecitationConfig] =
     useState<CustomRecitationConfig | null>(null);
@@ -65,6 +89,7 @@ export default function App() {
   const [externalJump, setExternalJump] = useState<{
     page: number;
     ayahKey?: string;
+    wordIndex?: number;
     nonce: number;
   } | null>(null);
 
@@ -83,6 +108,46 @@ export default function App() {
     testConnection().catch(() => {});
   }, []);
 
+  const handleChangeTarteelEmbedUrl = useCallback(
+    (url: string) => {
+      const normalized = url.trim();
+      setTarteelEmbedUrl(normalized);
+      saveLocalTarteelEmbedUrl(normalized);
+      if (firebaseUser) {
+        syncTarteelEmbedUrlToCloud(firebaseUser, normalized).catch(() => {});
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleSaveLearningWord = useCallback(
+    (word: SavedLearningWord) => {
+      setLearningWords((prev) => {
+        const next = [word, ...prev.filter((w) => w.id !== word.id)];
+        saveLocalLearningWords(next);
+        return next;
+      });
+      if (firebaseUser) {
+        syncLearningWordToCloud(firebaseUser, word).catch(() => {});
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleRemoveLearningWord = useCallback(
+    (wordId: string) => {
+      setLearningWords((prev) => {
+        const next = prev.filter((w) => w.id !== wordId);
+        saveLocalLearningWords(next);
+        return next;
+      });
+      if (firebaseUser) {
+        deleteLearningWordFromCloud(firebaseUser, wordId).catch(() => {});
+      }
+    },
+    [firebaseUser]
+  );
+
   const runCloudSync = useCallback(async (user: User) => {
     setSyncingCloud(true);
     try {
@@ -95,14 +160,26 @@ export default function App() {
           await syncRevisionQuarterToCloud(user, qNum, mask).catch(() => {});
         }
       }
-      const [mergedMasks, mergedVoices, mergedPlaylists] = await Promise.all([
-        loadAllRevisionQuartersFromCloud(user).catch(() => loadLocalRevisionMasks()),
-        syncVoiceRecordingsFromCloud(user).catch(() => loadVoiceMappings()),
-        loadPlaylistsFromCloud(user).catch(() => loadLocalPlaylists()),
-      ]);
+      const localWords = loadLocalLearningWords();
+      for (const lw of localWords) {
+        await syncLearningWordToCloud(user, lw).catch(() => {});
+      }
+      const [mergedMasks, mergedVoices, mergedPlaylists, mergedLearningWords, cloudTarteelUrl] =
+        await Promise.all([
+          loadAllRevisionQuartersFromCloud(user).catch(() => loadLocalRevisionMasks()),
+          syncVoiceRecordingsFromCloud(user).catch(() => loadVoiceMappings()),
+          loadPlaylistsFromCloud(user).catch(() => loadLocalPlaylists()),
+          loadLearningWordsFromCloud(user).catch(() => loadLocalLearningWords()),
+          loadTarteelEmbedUrlFromCloud(user).catch(() => ''),
+        ]);
       setRevisionMasks(mergedMasks);
       setVoiceMappings(mergedVoices);
       setSavedPlaylists(mergedPlaylists);
+      setLearningWords(mergedLearningWords);
+      if (cloudTarteelUrl) {
+        setTarteelEmbedUrl(cloudTarteelUrl);
+        saveLocalTarteelEmbedUrl(cloudTarteelUrl);
+      }
     } finally {
       setSyncingCloud(false);
     }
@@ -240,15 +317,53 @@ export default function App() {
   };
 
   const handleStartCustomPlayback = (config: CustomRecitationConfig, startSegmentIdx = 0) => {
+    const startSeg = config.segments[startSegmentIdx] || config.segments[0];
+    const customSrc = startSeg?.customAudioId
+      ? customAudioSources.find((s) => s.id === startSeg.customAudioId)
+      : undefined;
+    const targetSurah = startSeg?.surah || customSrc?.surah || config.surah || 1;
+    const targetAyah = startSeg?.startAyah || customSrc?.startAyah || 1;
+    const targetAyahKey = `${targetSurah}:${targetAyah}`;
+    const initialTargetPage =
+      customSrc?.pageStart || chapters.find((c) => c.id === targetSurah)?.pages?.[0] || 1;
+
+    setExternalJump({
+      page: initialTargetPage,
+      ayahKey: targetAyahKey,
+      nonce: Date.now(),
+    });
     setActiveRecitationConfig(config);
     setActiveSegmentIdx(startSegmentIdx);
     setActiveView('dashboard');
+
+    if (!customSrc?.pageStart && targetAyah > 1) {
+      fetch(`/api/surah/${targetSurah}/verses`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const match = (data?.verses || []).find(
+            (v: { verse_key?: string; page_number?: number; words?: Array<{ v2_page?: number }> }) =>
+              v.verse_key === targetAyahKey
+          );
+          const exactPage =
+            match?.words?.find((w: { v2_page?: number }) => w.v2_page)?.v2_page ||
+            match?.page_number;
+          if (exactPage && exactPage !== initialTargetPage) {
+            setExternalJump({
+              page: exactPage,
+              ayahKey: targetAyahKey,
+              nonce: Date.now(),
+            });
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleBackupImported = useCallback(() => {
     setRevisionMasks(loadLocalRevisionMasks());
     setVoiceMappings(loadVoiceMappings());
     setSavedPlaylists(loadLocalPlaylists());
+    setLearningWords(loadLocalLearningWords());
     if (firebaseUser) {
       runCloudSync(firebaseUser).catch(() => {});
     }
@@ -299,6 +414,17 @@ export default function App() {
                 }`}
               >
                 المراجعة · Revision
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('learning-folder')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap font-mono-tabular ${
+                  activeView === 'learning-folder'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                مجلد التعلم · Folder{learningWords.length > 0 ? ` (${learningWords.length})` : ''}
               </button>
               <button
                 type="button"
@@ -369,6 +495,16 @@ export default function App() {
             layoutMode={effectiveLayout}
             activePlayingAyahKey={activePlayingAyahKey}
             voiceMappings={voiceMappings}
+            customAudioSources={customAudioSources}
+            tarteelEmbedUrl={tarteelEmbedUrl}
+            onChangeTarteelEmbedUrl={handleChangeTarteelEmbedUrl}
+            revisionMasks={revisionMasks}
+            onChangeRevisionMasks={setRevisionMasks}
+            firebaseUser={firebaseUser}
+            learningWords={learningWords}
+            onSaveLearningWord={handleSaveLearningWord}
+            onRemoveLearningWord={handleRemoveLearningWord}
+            onOpenLearningFolder={() => setActiveView('learning-folder')}
             externalJump={externalJump}
             onOpenCreateRecitation={() => setActiveView('recitation-builder')}
             onOpenAudioDivision={(ayahKey) => {
@@ -379,14 +515,75 @@ export default function App() {
         )}
 
         {activeView === 'revision' && (
-          <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-3">
-            <HizbRevisionView
-              revisionMasks={revisionMasks}
-              onChangeRevisionMasks={setRevisionMasks}
-              firebaseUser={firebaseUser}
-              onJumpToMushafPage={(pageNumber, ayahKey) => {
-                setExternalJump({ page: pageNumber, ayahKey, nonce: Date.now() });
+          <div className="max-w-[1720px] mx-auto px-3 sm:px-5 py-3">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,44%)_minmax(0,56%)] gap-3 items-stretch">
+              <div className="rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 shadow-2xl flex flex-col min-h-[460px] lg:h-[calc(100vh-88px)]">
+                <TarteelModeView
+                  embedUrl={tarteelEmbedUrl}
+                  onChangeEmbedUrl={handleChangeTarteelEmbedUrl}
+                  compactHeader
+                />
+              </div>
+              <div className="min-w-0">
+                <HizbRevisionView
+                  revisionMasks={revisionMasks}
+                  onChangeRevisionMasks={setRevisionMasks}
+                  firebaseUser={firebaseUser}
+                  onJumpToMushafPage={(pageNumber, ayahKey) => {
+                    setExternalJump({ page: pageNumber, ayahKey, nonce: Date.now() });
+                    setActiveView('dashboard');
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeView === 'learning-folder' && (
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-4">
+            <button
+              type="button"
+              onClick={() => setActiveView('dashboard')}
+              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
+            >
+              ← العودة للمصحف · Back to Mushaf
+            </button>
+            <LearningFolderView
+              words={learningWords}
+              chapters={chapters}
+              onSaveOrUpdateWord={handleSaveLearningWord}
+              onRemoveWord={handleRemoveLearningWord}
+              onJumpToMushafWord={(surah, ayah, wordIndex, pageNumber) => {
+                const fallbackPage = pageNumber || chapters.find((c) => c.id === surah)?.pages?.[0] || 1;
+                setExternalJump({
+                  page: fallbackPage,
+                  ayahKey: `${surah}:${ayah}`,
+                  wordIndex,
+                  nonce: Date.now(),
+                });
                 setActiveView('dashboard');
+                if (!pageNumber) {
+                  fetch(`/api/surah/${surah}/verses`)
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((d) => {
+                      const match = (d?.verses || []).find(
+                        (v: { verse_key?: string; page_number?: number; words?: Array<{ v2_page?: number }> }) =>
+                          v.verse_key === `${surah}:${ayah}`
+                      );
+                      const exactPage =
+                        match?.words?.find((w: { v2_page?: number }) => w.v2_page)?.v2_page ||
+                        match?.page_number;
+                      if (exactPage && exactPage !== fallbackPage) {
+                        setExternalJump({
+                          page: exactPage,
+                          ayahKey: `${surah}:${ayah}`,
+                          wordIndex,
+                          nonce: Date.now(),
+                        });
+                      }
+                    })
+                    .catch(() => {});
+                }
               }}
             />
           </div>

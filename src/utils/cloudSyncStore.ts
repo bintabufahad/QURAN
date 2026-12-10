@@ -17,6 +17,7 @@ import {
   CustomRecitationConfig,
   CustomVoiceMapping,
   DividedAyahPreset,
+  SavedLearningWord,
 } from '../types/quran';
 import {
   deleteCustomAudioBlob,
@@ -32,6 +33,104 @@ const REVISION_STORAGE_KEY = 'bayan_hizb_revision_v1';
 const LOCAL_PLAYLISTS_KEY = 'bayan_local_playlists_v1';
 const VOICE_MAPPINGS_KEY = 'bayan_voice_mappings_v1';
 const DIVISION_PRESETS_KEY = 'bayan_divided_ayah_presets_v1';
+export const TARTEEL_EMBED_STORAGE_KEY = 'bayan_tarteel_embed_url_v1';
+const MUSHAF_POS_STORAGE_KEY = 'bayan_mushaf_position_v1';
+const LEARNING_WORDS_STORAGE_KEY = 'bayan_learning_words_v1';
+
+export function buildLearningWordId(surah: number, ayah: number, wordIndex: number): string {
+  return `w_${surah}_${ayah}_${wordIndex}`;
+}
+
+export function loadLocalLearningWords(): SavedLearningWord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(LEARNING_WORDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalLearningWords(words: SavedLearningWord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LEARNING_WORDS_STORAGE_KEY, JSON.stringify(words));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export type PersistedMushafMode = 'mushaf' | 'nas' | 'custom' | 'tarteel';
+
+export interface PersistedMushafPosition {
+  page: number;
+  ayahKey: string;
+  mushafMode: PersistedMushafMode;
+  wbwSurahId: number;
+}
+
+export function loadLocalTarteelEmbedUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(TARTEEL_EMBED_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLocalTarteelEmbedUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = url.trim();
+    if (trimmed) {
+      localStorage.setItem(TARTEEL_EMBED_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(TARTEEL_EMBED_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadLocalMushafPosition(): PersistedMushafPosition {
+  const fallback: PersistedMushafPosition = {
+    page: 1,
+    ayahKey: '1:1',
+    mushafMode: 'mushaf',
+    wbwSurahId: 1,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(MUSHAF_POS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedMushafPosition>;
+    const pg = Number(parsed.page);
+    const wbwS = Number(parsed.wbwSurahId);
+    const mode = parsed.mushafMode;
+    return {
+      page: Number.isInteger(pg) && pg >= 1 && pg <= 604 ? pg : 1,
+      ayahKey: typeof parsed.ayahKey === 'string' && /^\d+:\d+$/.test(parsed.ayahKey) ? parsed.ayahKey : '1:1',
+      mushafMode:
+        mode === 'mushaf' || mode === 'nas' || mode === 'custom' || mode === 'tarteel'
+          ? mode
+          : 'mushaf',
+      wbwSurahId: Number.isInteger(wbwS) && wbwS >= 1 && wbwS <= 114 ? wbwS : 1,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveLocalMushafPosition(pos: PersistedMushafPosition): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(MUSHAF_POS_STORAGE_KEY, JSON.stringify(pos));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export type QuarterMaskMap = Record<number, string>; // key: 1..240, value: 50-char '0'|'1' string
 
@@ -111,6 +210,7 @@ export async function ensureUserProfileDoc(user: User): Promise<void> {
         ownerId: user.uid,
         email: user.email || 'user@example.com',
         displayName: user.displayName || user.email?.split('@')[0] || 'Hifz Student',
+        tarteelEmbedUrl: loadLocalTarteelEmbedUrl().slice(0, 500),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -122,6 +222,35 @@ export async function ensureUserProfileDoc(user: User): Promise<void> {
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function loadTarteelEmbedUrlFromCloud(user: User): Promise<string> {
+  try {
+    const ref = doc(db, 'users', user.uid);
+    const snap = await getDoc(ref);
+    const remote = snap.exists() ? String(snap.data()?.tarteelEmbedUrl || '').trim() : '';
+    const local = loadLocalTarteelEmbedUrl();
+    if (remote && !local) {
+      saveLocalTarteelEmbedUrl(remote);
+      return remote;
+    }
+    return local || remote;
+  } catch {
+    return loadLocalTarteelEmbedUrl();
+  }
+}
+
+export async function syncTarteelEmbedUrlToCloud(user: User, url: string): Promise<void> {
+  saveLocalTarteelEmbedUrl(url);
+  try {
+    const ref = doc(db, 'users', user.uid);
+    await updateDoc(ref, {
+      tarteelEmbedUrl: url.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Local persistence still guaranteed even if offline or unverified email
   }
 }
 
@@ -417,12 +546,134 @@ export async function getStorageQuotaSummary(): Promise<{
   return { usedMb, quotaMb, persisted };
 }
 
+export async function syncLearningWordToCloud(
+  user: User,
+  word: SavedLearningWord
+): Promise<void> {
+  const docId = sanitizeDocId(word.id || buildLearningWordId(word.surah, word.ayah, word.wordIndex));
+  const path = `users/${user.uid}/learningWords/${docId}`;
+  const ref = doc(db, 'users', user.uid, 'learningWords', docId);
+  try {
+    const existingSnap = await getDoc(ref);
+    const optionalPayload: Record<string, unknown> = {
+      surahNameAr: (word.surahNameAr || '').slice(0, 80),
+      surahNameEn: (word.surahNameEn || '').slice(0, 80),
+      transliteration: (word.transliteration || '').slice(0, 160),
+      rootArabic: (word.rootArabic || '').slice(0, 40),
+      lemmaArabic: (word.lemmaArabic || '').slice(0, 80),
+      posLabel: (word.posLabel || '').slice(0, 80),
+      posArabic: (word.posArabic || '').slice(0, 80),
+      verbForm: (word.verbForm || '').slice(0, 40),
+      grammarSummaryEn: (word.grammarSummaryEn || '').slice(0, 500),
+      grammarSummaryAr: (word.grammarSummaryAr || '').slice(0, 500),
+      ayahTextUthmani: (word.ayahTextUthmani || '').slice(0, 2500),
+      ayahTranslation: (word.ayahTranslation || '').slice(0, 2500),
+      wordAudioUrl: (word.wordAudioUrl || '').slice(0, 300),
+      note: (word.note || '').slice(0, 500),
+    };
+    if (
+      typeof word.pageNumber === 'number' &&
+      Number.isInteger(word.pageNumber) &&
+      word.pageNumber >= 0 &&
+      word.pageNumber <= 604
+    ) {
+      optionalPayload.pageNumber = word.pageNumber;
+    }
+
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        wbwTranslation: (word.wbwTranslation || '').slice(0, 300),
+        ...optionalPayload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ownerId: user.uid,
+        surah: Math.max(1, Math.min(114, Math.trunc(word.surah))),
+        ayah: Math.max(1, Math.min(286, Math.trunc(word.ayah))),
+        wordIndex: Math.max(1, Math.min(300, Math.trunc(word.wordIndex))),
+        location: (word.location || `${word.surah}:${word.ayah}:${word.wordIndex}`).slice(0, 32),
+        arabicWord: (word.arabicWord || '—').slice(0, 120),
+        wbwTranslation: (word.wbwTranslation || '').slice(0, 300),
+        ...optionalPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLearningWordFromCloud(user: User, wordId: string): Promise<void> {
+  const docId = sanitizeDocId(wordId);
+  const path = `users/${user.uid}/learningWords/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', user.uid, 'learningWords', docId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function loadLearningWordsFromCloud(user: User): Promise<SavedLearningWord[]> {
+  const colPath = `users/${user.uid}/learningWords`;
+  try {
+    const q = query(collection(db, colPath), where('ownerId', '==', user.uid), limit(500));
+    const snap = await getDocs(q);
+    const local = loadLocalLearningWords();
+    const byId = new Map<string, SavedLearningWord>(local.map((w) => [w.id, w]));
+
+    snap.forEach((d) => {
+      const data = d.data();
+      const surah = Number(data.surah || 1);
+      const ayah = Number(data.ayah || 1);
+      const wordIndex = Number(data.wordIndex || 1);
+      const id = d.id || buildLearningWordId(surah, ayah, wordIndex);
+      const existingLocal = byId.get(id);
+      byId.set(id, {
+        id,
+        surah,
+        ayah,
+        wordIndex,
+        location: String(data.location || `${surah}:${ayah}:${wordIndex}`),
+        pageNumber: Number(data.pageNumber) > 0 ? Number(data.pageNumber) : existingLocal?.pageNumber,
+        surahNameAr: data.surahNameAr ? String(data.surahNameAr) : existingLocal?.surahNameAr,
+        surahNameEn: data.surahNameEn ? String(data.surahNameEn) : existingLocal?.surahNameEn,
+        arabicWord: String(data.arabicWord || existingLocal?.arabicWord || ''),
+        wbwTranslation: String(data.wbwTranslation || existingLocal?.wbwTranslation || ''),
+        transliteration: data.transliteration ? String(data.transliteration) : undefined,
+        rootArabic: data.rootArabic ? String(data.rootArabic) : null,
+        lemmaArabic: data.lemmaArabic ? String(data.lemmaArabic) : null,
+        posLabel: data.posLabel ? String(data.posLabel) : undefined,
+        posArabic: data.posArabic ? String(data.posArabic) : undefined,
+        verbForm: data.verbForm ? String(data.verbForm) : null,
+        grammarSummaryEn: data.grammarSummaryEn ? String(data.grammarSummaryEn) : undefined,
+        grammarSummaryAr: data.grammarSummaryAr ? String(data.grammarSummaryAr) : undefined,
+        ayahTextUthmani: data.ayahTextUthmani ? String(data.ayahTextUthmani) : undefined,
+        ayahTranslation: data.ayahTranslation ? String(data.ayahTranslation) : undefined,
+        wordAudioUrl: data.wordAudioUrl ? String(data.wordAudioUrl) : null,
+        note: data.note ? String(data.note) : existingLocal?.note,
+        savedAt: existingLocal?.savedAt || new Date().toISOString(),
+      });
+    });
+
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      b.savedAt.localeCompare(a.savedAt)
+    );
+    saveLocalLearningWords(merged);
+    return merged;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, colPath);
+  }
+}
+
 export interface FullWorkspaceBackupPayload {
   version: 1;
   exportedAt: string;
   revisionMasks: QuarterMaskMap;
   dividedPresets: DividedAyahPreset[];
   playlists: CustomRecitationConfig[];
+  learningWords?: SavedLearningWord[];
   voiceMappings: CustomVoiceMapping[];
   voiceBlobsBase64: Record<string, { mimeType: string; dataBase64: string }>;
   preferences: {
@@ -455,6 +706,7 @@ export async function exportFullWorkspaceBackup(): Promise<string> {
     revisionMasks: loadLocalRevisionMasks(),
     dividedPresets: loadDividedAyahPresets(),
     playlists: loadLocalPlaylists(),
+    learningWords: loadLocalLearningWords(),
     voiceMappings,
     voiceBlobsBase64,
     preferences: {
@@ -508,6 +760,15 @@ export async function importFullWorkspaceBackup(
       if (p?.id) map.set(p.id, p);
     }
     saveLocalPlaylists(Array.from(map.values()));
+  }
+
+  if (Array.isArray(parsed.learningWords)) {
+    const existing = loadLocalLearningWords();
+    const map = new Map(existing.map((w) => [w.id, w]));
+    for (const w of parsed.learningWords) {
+      if (w?.id) map.set(w.id, w);
+    }
+    saveLocalLearningWords(Array.from(map.values()));
   }
 
   let importedVoices = 0;

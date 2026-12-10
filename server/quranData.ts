@@ -568,23 +568,27 @@ function parseMorphFeatures(tag: string, raw: string): {
 
 function buildSuffixPronounArabic(seg: MorphSegment, prevNonDet: MorphSegment | undefined): string {
   const txt = seg.arabic;
+  const clean = txt.replace(/[\u064B-\u065F\u0670\u06DF-\u06ED]/g, '');
   let pronName = 'الضمير';
-  if (txt === 'كَ' || txt === 'كِ' || txt === 'كُمْ' || txt === 'كُمَا' || txt === 'كُنَّ' || seg.person === '2') {
-    pronName = 'والكاف ضمير متصل';
-  } else if (txt === 'هُ' || txt === 'هِ' || txt === 'هَا' || txt === 'هُمْ' || txt === 'هِمْ' || txt === 'هُمَا' || txt === 'هُنَّ' || txt === 'هِنَّ') {
-    pronName = 'والهاء ضمير متصل';
-  } else if (txt === 'ى' || txt === 'ي' || txt === 'نِى' || (seg.person === '1' && seg.number === 'S')) {
-    pronName = 'والياء ضمير متصل';
-  } else if (txt === 'نَا' || txt === 'نَا۟') {
-    pronName = 'و«نا» ضمير متصل';
-  } else if (txt.includes('و') && prevNonDet?.pos === 'V') {
-    pronName = 'والواو ضمير متصل';
-  } else if (txt.includes('ت') && prevNonDet?.pos === 'V') {
+
+  if (prevNonDet?.pos === 'V' && clean.startsWith('ت')) {
     pronName = 'والتاء ضمير متصل';
-  } else if (txt === 'ا' && prevNonDet?.pos === 'V') {
+  } else if (prevNonDet?.pos === 'V' && clean.startsWith('و')) {
+    pronName = 'والواو ضمير متصل';
+  } else if (prevNonDet?.pos === 'V' && clean === 'ا') {
     pronName = 'والألف ضمير متصل';
-  } else if (txt.includes('ن') && prevNonDet?.pos === 'V') {
+  } else if (prevNonDet?.pos === 'V' && clean === 'ن') {
     pronName = 'والنون ضمير متصل';
+  } else if (clean === 'نا') {
+    pronName = 'و«نا» ضمير متصل';
+  } else if (clean.startsWith('ك')) {
+    pronName = 'والكاف ضمير متصل';
+  } else if (clean.startsWith('ه')) {
+    pronName = 'والهاء ضمير متصل';
+  } else if (clean === 'ى' || clean === 'ي' || clean === 'نى' || (seg.person === '1' && seg.number === 'S')) {
+    pronName = 'والياء ضمير متصل';
+  } else if (seg.person === '2') {
+    pronName = 'والكاف ضمير متصل';
   }
 
   if (prevNonDet?.pos === 'ACC') {
@@ -596,7 +600,11 @@ function buildSuffixPronounArabic(seg: MorphSegment, prevNonDet: MorphSegment | 
   }
   if (prevNonDet?.pos === 'V') {
     const isSubject =
-      txt.includes('و') || txt === 'ا' || txt === 'تُ' || txt === 'تَ' || txt === 'تِ' || txt === 'تُمْ' || txt === 'نَ' || (txt === 'نَا' && prevNonDet.rawFeatures.includes('PERF'));
+      clean.startsWith('و') ||
+      clean === 'ا' ||
+      clean.startsWith('ت') ||
+      clean === 'ن' ||
+      (clean === 'نا' && prevNonDet.rawFeatures.includes('PERF'));
     return isSubject
       ? `${pronName} في محل رفع فاعل`
       : `${pronName} في محل نصب مفعول به`;
@@ -767,9 +775,12 @@ function parseAyahMorphologyOnDemand(ayahKey: string): WordMorphology[] {
       if (parsed.role === 'STEM') {
         currentWord.primaryPos = parsed.pos;
         currentWord.primaryPosLabel = posMeta.en;
+        if (parsed.root) currentWord.root = parsed.root;
+        if (parsed.lemma) currentWord.lemma = parsed.lemma;
+      } else {
+        if (!currentWord.root && parsed.root) currentWord.root = parsed.root;
+        if (!currentWord.lemma && parsed.lemma) currentWord.lemma = parsed.lemma;
       }
-      if (!currentWord.root && parsed.root) currentWord.root = parsed.root;
-      if (!currentWord.lemma && parsed.lemma) currentWord.lemma = parsed.lemma;
     }
   }
   if (currentWord) finalizeWordMorphology(currentWord);
@@ -1596,6 +1607,19 @@ export interface WordRootSection {
   occurrences: WordRootOccurrence[];
 }
 
+export interface WordRootSegmentSummary {
+  arabic: string;
+  pos: string;
+  posLabel: string;
+  posArabic: string;
+  role: 'PREFIX' | 'STEM' | 'SUFFIX';
+  englishDescription: string;
+  root?: string;
+  lemma?: string;
+  verbForm?: string;
+  grammarTags: string[];
+}
+
 export interface WordRootConcordancePayload {
   surah: number;
   ayah: number;
@@ -1607,8 +1631,10 @@ export interface WordRootConcordancePayload {
   lemmaArabic?: string | null;
   posLabel?: string;
   posArabic?: string;
+  verbForm?: string | null;
   grammarSummaryEn?: string;
   grammarSummaryAr?: string;
+  segments?: WordRootSegmentSummary[];
   summary: string;
   derivedForms: string[];
   totalOccurrences: number;
@@ -1865,6 +1891,32 @@ export async function getWordRootConcordance(
   const clickedWord = words.find((w) => w.wordIndex === wordIndex) || words[wordIndex - 1];
   const stemSeg = clickedWord?.segments.find((s) => s.role === 'STEM') || clickedWord?.segments[0];
 
+  const segmentsSummary: WordRootSegmentSummary[] = (clickedWord?.segments || []).map((s) => ({
+    arabic: s.arabic,
+    pos: s.pos,
+    posLabel: s.posLabel,
+    posArabic: s.posArabic,
+    role: s.role,
+    englishDescription: s.englishDescription || s.posLabel,
+    root: s.root,
+    lemma: s.lemma,
+    verbForm: s.verbForm,
+    grammarTags: s.grammarTags,
+  }));
+
+  const fullGrammarEn =
+    segmentsSummary
+      .map((s) => s.englishDescription)
+      .filter(Boolean)
+      .join(' + ') || stemSeg?.englishDescription;
+
+  const formRomanMap: Record<string, string> = {
+    '1': 'I', '2': 'II', '3': 'III', '4': 'IV', '5': 'V', '6': 'VI',
+    '7': 'VII', '8': 'VIII', '9': 'IX', '10': 'X', '11': 'XI', '12': 'XII',
+  };
+  const rawVerbForm = stemSeg?.verbForm || clickedWord?.segments.find((s) => s.verbForm)?.verbForm || null;
+  const verbForm = rawVerbForm ? `Form ${formRomanMap[rawVerbForm] || rawVerbForm}` : null;
+
   const rootArabic = (rootOverride?.trim() || clickedWord?.root || null) as string | null;
   const bwRoot = rootArabic ? arabicRootToBuckwalter(rootArabic) : null;
 
@@ -1877,11 +1929,13 @@ export async function getWordRootConcordance(
       arabicWord: clickedWord?.arabicFull || '',
       rootArabic: null,
       buckwalterRoot: null,
-      lemmaArabic: clickedWord?.lemma || null,
+      lemmaArabic: clickedWord?.lemma || stemSeg?.lemma || null,
       posLabel: clickedWord?.primaryPosLabel,
       posArabic: stemSeg?.posArabic,
-      grammarSummaryEn: stemSeg?.englishDescription,
+      verbForm,
+      grammarSummaryEn: fullGrammarEn,
       grammarSummaryAr: clickedWord?.corpusArabicLine,
+      segments: segmentsSummary,
       summary: 'Particles, pronouns, and invariable function words do not derive from a triliteral/quadriliteral Arabic root.',
       derivedForms: [],
       totalOccurrences: 0,
@@ -1900,11 +1954,13 @@ export async function getWordRootConcordance(
       arabicWord: clickedWord?.arabicFull || '',
       rootArabic,
       buckwalterRoot: bwRoot,
-      lemmaArabic: clickedWord?.lemma || null,
+      lemmaArabic: clickedWord?.lemma || stemSeg?.lemma || null,
       posLabel: clickedWord?.primaryPosLabel,
       posArabic: stemSeg?.posArabic,
-      grammarSummaryEn: stemSeg?.englishDescription,
+      verbForm,
+      grammarSummaryEn: fullGrammarEn,
       grammarSummaryAr: clickedWord?.corpusArabicLine,
+      segments: segmentsSummary,
       summary: qacData.summary,
       derivedForms: qacData.derivedForms,
       totalOccurrences: qacData.totalOccurrences,
@@ -1922,11 +1978,13 @@ export async function getWordRootConcordance(
     arabicWord: clickedWord?.arabicFull || '',
     rootArabic,
     buckwalterRoot: bwRoot,
-    lemmaArabic: clickedWord?.lemma || null,
+    lemmaArabic: clickedWord?.lemma || stemSeg?.lemma || null,
     posLabel: clickedWord?.primaryPosLabel,
     posArabic: stemSeg?.posArabic,
-    grammarSummaryEn: stemSeg?.englishDescription,
+    verbForm,
+    grammarSummaryEn: fullGrammarEn,
     grammarSummaryAr: clickedWord?.corpusArabicLine,
+    segments: segmentsSummary,
     summary: localData.summary,
     derivedForms: localData.derivedForms,
     totalOccurrences: localData.totalOccurrences,

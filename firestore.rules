@@ -132,6 +132,42 @@ service cloud.firestore {
         && (!data.keys().hasAny(['inkDataUrl']) || (data.inkDataUrl is string && data.inkDataUrl.size() <= 450000));
     }
 
+    function isValidLearningWord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'surah', 'ayah', 'wordIndex', 'location', 'arabicWord', 'wbwTranslation', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'surah', 'ayah', 'wordIndex', 'location', 'pageNumber', 'surahNameAr', 'surahNameEn',
+          'arabicWord', 'wbwTranslation', 'transliteration', 'rootArabic', 'lemmaArabic', 'posLabel', 'posArabic',
+          'verbForm', 'grammarSummaryEn', 'grammarSummaryAr', 'ayahTextUthmani', 'ayahTranslation',
+          'wordAudioUrl', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.surah is int && data.surah >= 1 && data.surah <= 114
+        && data.ayah is int && data.ayah >= 1 && data.ayah <= 286
+        && data.wordIndex is int && data.wordIndex >= 1 && data.wordIndex <= 300
+        && data.location is string && data.location.size() >= 3 && data.location.size() <= 32
+        && data.arabicWord is string && data.arabicWord.size() >= 1 && data.arabicWord.size() <= 120
+        && data.wbwTranslation is string && data.wbwTranslation.size() <= 300
+        && (!data.keys().hasAny(['pageNumber']) || (data.pageNumber is int && data.pageNumber >= 0 && data.pageNumber <= 604))
+        && (!data.keys().hasAny(['surahNameAr']) || (data.surahNameAr is string && data.surahNameAr.size() <= 80))
+        && (!data.keys().hasAny(['surahNameEn']) || (data.surahNameEn is string && data.surahNameEn.size() <= 80))
+        && (!data.keys().hasAny(['transliteration']) || (data.transliteration is string && data.transliteration.size() <= 160))
+        && (!data.keys().hasAny(['rootArabic']) || (data.rootArabic is string && data.rootArabic.size() <= 40))
+        && (!data.keys().hasAny(['lemmaArabic']) || (data.lemmaArabic is string && data.lemmaArabic.size() <= 80))
+        && (!data.keys().hasAny(['posLabel']) || (data.posLabel is string && data.posLabel.size() <= 80))
+        && (!data.keys().hasAny(['posArabic']) || (data.posArabic is string && data.posArabic.size() <= 80))
+        && (!data.keys().hasAny(['verbForm']) || (data.verbForm is string && data.verbForm.size() <= 40))
+        && (!data.keys().hasAny(['grammarSummaryEn']) || (data.grammarSummaryEn is string && data.grammarSummaryEn.size() <= 500))
+        && (!data.keys().hasAny(['grammarSummaryAr']) || (data.grammarSummaryAr is string && data.grammarSummaryAr.size() <= 500))
+        && (!data.keys().hasAny(['ayahTextUthmani']) || (data.ayahTextUthmani is string && data.ayahTextUthmani.size() <= 2500))
+        && (!data.keys().hasAny(['ayahTranslation']) || (data.ayahTranslation is string && data.ayahTranslation.size() <= 2500))
+        && (!data.keys().hasAny(['wordAudioUrl']) || (data.wordAudioUrl is string && data.wordAudioUrl.size() <= 300))
+        && (!data.keys().hasAny(['note']) || (data.note is string && data.note.size() <= 500));
+    }
+
     // Connection health verification document (read-only)
     match /test/connection {
       allow get: if isSignedIn();
@@ -274,6 +310,36 @@ service cloud.firestore {
           ])
           && parentUserExistsAndOwned(userId);
         allow delete: if isValidId(userId) && isValidId(pageId) && isVerifiedOwner(userId);
+      }
+
+      // Saved Quranic Learning Folder Words
+      match /learningWords/{wordId} {
+        allow get: if isValidId(userId) && isValidId(wordId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(wordId)
+          && isVerifiedOwner(userId)
+          && isValidLearningWord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsAndOwned(userId);
+        allow update: if isValidId(userId) && isValidId(wordId)
+          && isVerifiedOwner(userId)
+          && isValidLearningWord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().surah == existing().surah
+          && incoming().ayah == existing().ayah
+          && incoming().wordIndex == existing().wordIndex
+          && incoming().location == existing().location
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'note', 'pageNumber', 'surahNameAr', 'surahNameEn', 'wbwTranslation',
+            'transliteration', 'rootArabic', 'lemmaArabic', 'posLabel', 'posArabic',
+            'verbForm', 'grammarSummaryEn', 'grammarSummaryAr', 'ayahTextUthmani',
+            'ayahTranslation', 'wordAudioUrl', 'updatedAt'
+          ])
+          && parentUserExistsAndOwned(userId);
+        allow delete: if isValidId(userId) && isValidId(wordId) && isVerifiedOwner(userId);
       }
     }
   }

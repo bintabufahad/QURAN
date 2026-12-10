@@ -250,6 +250,110 @@
         }
       },
       "required": ["ownerId", "pageNumber", "createdAt", "updatedAt"]
+    },
+    "LearningWordEntry": {
+      "title": "LearningWordEntry",
+      "description": "Saved Quranic vocabulary word with root, lemma, morphological analysis, and verse context in the user's Learning Folder.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "surah": {
+          "type": "number"
+        },
+        "ayah": {
+          "type": "number"
+        },
+        "wordIndex": {
+          "type": "number"
+        },
+        "location": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32
+        },
+        "pageNumber": {
+          "type": "number"
+        },
+        "surahNameAr": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "surahNameEn": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "arabicWord": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "wbwTranslation": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "transliteration": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "rootArabic": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "lemmaArabic": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "posLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "posArabic": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "verbForm": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "grammarSummaryEn": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "grammarSummaryAr": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ayahTextUthmani": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "ayahTranslation": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "wordAudioUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "surah", "ayah", "wordIndex", "location", "arabicWord", "wbwTranslation", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -276,6 +380,10 @@
     "/users/{userId}/mushafPages/{pageId}": {
       "schema": { "$ref": "#/entities/MushafPageAnnotation" },
       "description": "Per-page highlighter and ink pen annotations."
+    },
+    "/users/{userId}/learningWords/{wordId}": {
+      "schema": { "$ref": "#/entities/LearningWordEntry" },
+      "description": "Saved Quranic vocabulary words and study notes in the user's Learning Folder."
     }
   }
 }

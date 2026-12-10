@@ -198,6 +198,13 @@ export interface CustomAudioSource {
   isLocalUpload: boolean;
   startOffsetSec?: number;
   endOffsetSec?: number;
+  scopeType?: 'surah' | 'ayah-range' | 'page' | 'juz';
+  surah?: number;
+  startAyah?: number;
+  endAyah?: number;
+  pageStart?: number;
+  pageEnd?: number;
+  juz?: number;
 }
 
 export interface RecitationSegment {
@@ -277,6 +284,19 @@ export interface WordRootSection {
   occurrences: WordRootOccurrence[];
 }
 
+export interface WordRootSegmentSummary {
+  arabic: string;
+  pos: string;
+  posLabel: string;
+  posArabic: string;
+  role: 'PREFIX' | 'STEM' | 'SUFFIX';
+  englishDescription: string;
+  root?: string;
+  lemma?: string;
+  verbForm?: string;
+  grammarTags: string[];
+}
+
 export interface WordRootConcordanceResponse {
   surah: number;
   ayah: number;
@@ -288,16 +308,47 @@ export interface WordRootConcordanceResponse {
   lemmaArabic?: string | null;
   posLabel?: string;
   posArabic?: string;
+  verbForm?: string | null;
   grammarSummaryEn?: string;
   grammarSummaryAr?: string;
+  segments?: WordRootSegmentSummary[];
   wbwTranslation?: string;
   transliteration?: string;
   wordAudioUrl?: string | null;
+  pageNumber?: number;
+  ayahTextUthmani?: string;
+  ayahTranslation?: string;
   summary: string;
   derivedForms: string[];
   totalOccurrences: number;
   sections: WordRootSection[];
   source: 'corpus-dictionary' | 'local-morphology' | 'no-root';
+}
+
+export interface SavedLearningWord {
+  id: string;
+  surah: number;
+  ayah: number;
+  wordIndex: number;
+  location: string;
+  pageNumber?: number;
+  surahNameAr?: string;
+  surahNameEn?: string;
+  arabicWord: string;
+  wbwTranslation: string;
+  transliteration?: string;
+  rootArabic?: string | null;
+  lemmaArabic?: string | null;
+  posLabel?: string;
+  posArabic?: string;
+  verbForm?: string | null;
+  grammarSummaryEn?: string;
+  grammarSummaryAr?: string;
+  ayahTextUthmani?: string;
+  ayahTranslation?: string;
+  wordAudioUrl?: string | null;
+  note?: string;
+  savedAt: string;
 }
 
 export interface TarteelVerifyResponse {

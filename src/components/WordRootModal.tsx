@@ -9,14 +9,24 @@ import {
   Minimize2,
   ArrowUpRight,
   Layers,
+  Bookmark,
+  BookmarkCheck,
+  FolderOpen,
+  Check,
 } from 'lucide-react';
-import { Chapter, WordRootConcordanceResponse } from '../types/quran';
+import { Chapter, SavedLearningWord, WordRootConcordanceResponse } from '../types/quran';
+import { buildLearningWordId } from '../utils/cloudSyncStore';
 
 interface WordRootModalProps {
   surah: number;
   ayah: number;
   wordIndex: number;
   chapters: Chapter[];
+  isSaved?: boolean;
+  savedNote?: string;
+  onSaveWord?: (word: SavedLearningWord) => void;
+  onRemoveWord?: (wordId: string) => void;
+  onOpenLearningFolder?: () => void;
   onClose: () => void;
   onJumpToOccurrence: (surah: number, ayah: number, wordIndex: number) => void;
 }
@@ -26,6 +36,11 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
   ayah,
   wordIndex,
   chapters,
+  isSaved = false,
+  savedNote = '',
+  onSaveWord,
+  onRemoveWord,
+  onOpenLearningFolder,
   onClose,
   onJumpToOccurrence,
 }) => {
@@ -35,7 +50,13 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
   const [selectedFormFilter, setSelectedFormFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(savedNote);
+  const [noteSavedFeedback, setNoteSavedFeedback] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    setNoteDraft(savedNote);
+  }, [savedNote, surah, ayah, wordIndex]);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +113,60 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
     return m;
   }, [chapters]);
 
+  const currentChapter = chapterNameMap.get(surah);
+  const wordId = buildLearningWordId(surah, ayah, wordIndex);
+
+  const buildSavedPayload = (overrideNote?: string): SavedLearningWord | null => {
+    if (!data) return null;
+    const sPad = String(surah).padStart(3, '0');
+    const aPad = String(ayah).padStart(3, '0');
+    const wPad = String(wordIndex).padStart(3, '0');
+    return {
+      id: wordId,
+      surah,
+      ayah,
+      wordIndex,
+      location: data.location || `${surah}:${ayah}:${wordIndex}`,
+      pageNumber: data.pageNumber || currentChapter?.pages?.[0],
+      surahNameAr: currentChapter?.name_arabic,
+      surahNameEn: currentChapter?.name_simple,
+      arabicWord: data.arabicWord,
+      wbwTranslation: data.wbwTranslation || '',
+      transliteration: data.transliteration,
+      rootArabic: data.rootArabic || null,
+      lemmaArabic: data.lemmaArabic || null,
+      posLabel: data.posLabel,
+      posArabic: data.posArabic,
+      verbForm: data.verbForm || null,
+      grammarSummaryEn: data.grammarSummaryEn,
+      grammarSummaryAr: data.grammarSummaryAr,
+      ayahTextUthmani: data.ayahTextUthmani,
+      ayahTranslation: data.ayahTranslation,
+      wordAudioUrl: data.wordAudioUrl || `https://audio.qurancdn.com/wbw/${sPad}_${aPad}_${wPad}.mp3`,
+      note: (overrideNote ?? noteDraft).trim() || undefined,
+      savedAt: new Date().toISOString(),
+    };
+  };
+
+  const handleToggleSave = () => {
+    if (!data) return;
+    if (isSaved) {
+      onRemoveWord?.(wordId);
+    } else {
+      const payload = buildSavedPayload();
+      if (payload) onSaveWord?.(payload);
+    }
+  };
+
+  const handleSaveNoteUpdate = () => {
+    const payload = buildSavedPayload(noteDraft);
+    if (payload) {
+      onSaveWord?.(payload);
+      setNoteSavedFeedback(true);
+      window.setTimeout(() => setNoteSavedFeedback(false), 1800);
+    }
+  };
+
   const formFilterOptions = useMemo(() => {
     if (!data?.sections) return [];
     const counts = new Map<string, number>();
@@ -134,27 +209,68 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
         className={`${
           isMaximized
             ? 'w-full h-full rounded-2xl'
-            : 'w-full max-w-3xl max-h-[88vh] rounded-2xl'
+            : 'w-full max-w-3xl max-h-[90vh] rounded-2xl'
         } border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-2xl flex flex-col overflow-hidden`}
       >
         {/* Top Modal Header */}
-        <div className="shrink-0 px-4 py-3 border-b border-[#B6CDA2]/60 bg-[#EEF4DF] flex items-center justify-between gap-3">
+        <div className="shrink-0 px-4 py-3 border-b border-[#B6CDA2]/60 bg-[#EEF4DF] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <BookOpen className="w-4 h-4 text-emerald-800 shrink-0" />
             <div className="min-w-0">
               <h3 className="text-xs sm:text-sm font-bold text-stone-900 truncate">
-                تحليل الكلمة والجذر ومواضعها · Word Root & Quran Concordance
+                تحليل الكلمة والجذر ومواضعها · Word Root &amp; Morphology
               </h3>
-              <p className="text-[10.5px] text-stone-600 font-mono-tabular">
-                Location {surah}:{ayah}:{wordIndex}
-                {data?.source === 'corpus-dictionary'
-                  ? ' · Quranic Arabic Corpus Dictionary'
-                  : ''}
+              <p className="text-[11px] text-stone-600 font-mono-tabular truncate">
+                {currentChapter ? `${currentChapter.name_simple} (${currentChapter.name_arabic})` : `Surah ${surah}`}
+                {' · '}
+                {surah}:{ayah}:{wordIndex}
+                {data?.pageNumber ? ` · Page ${data.pageNumber}` : ''}
+                {data?.source === 'corpus-dictionary' ? ' · Quranic Arabic Corpus' : ''}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onSaveWord && (
+              <button
+                type="button"
+                onClick={handleToggleSave}
+                disabled={loading || !data}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                  isSaved
+                    ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                    : 'bg-white border border-[#B6CDA2] text-emerald-950 hover:bg-[#B6CDA2]/35'
+                }`}
+              >
+                {isSaved ? (
+                  <>
+                    <BookmarkCheck className="w-3.5 h-3.5" />
+                    <span>Saved · Remove</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="w-3.5 h-3.5" />
+                    <span>Save to Folder</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {onOpenLearningFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLearningFolder();
+                }}
+                title="Open Learning Folder"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-white text-xs font-semibold text-stone-800 hover:bg-[#B6CDA2]/25 whitespace-nowrap shrink-0"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-emerald-800" />
+                <span>Folder</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsMaximized((m) => !m)}
@@ -180,7 +296,7 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
             <div className="py-14 flex flex-col items-center justify-center gap-2 text-stone-600">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-700" />
               <span className="text-xs font-medium">
-                Loading Arabic root, derived forms & all Quranic occurrences…
+                Loading Arabic root, derived forms &amp; verified Quranic occurrences…
               </span>
             </div>
           ) : error ? (
@@ -189,31 +305,38 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
             </div>
           ) : data ? (
             <>
-              {/* Hero Word + Root + Form + Meaning Card (Al-Quran App Green-Sage Style) */}
-              <div className="rounded-2xl border-2 border-[#B6CDA2] bg-white p-4 shadow-xs grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center">
-                <div className="space-y-2 order-2 sm:order-1">
-                  <div className="flex flex-wrap items-center gap-2">
+              {/* Hero Word + Verified Details */}
+              <div className="rounded-xl border border-[#B6CDA2] bg-white p-4 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-4 items-center">
+                <div className="space-y-2.5 order-2 sm:order-1">
+                  {/* Unboxed structured lexical metadata */}
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-stone-700">
                     {data.posLabel && (
-                      <span className="px-2.5 py-0.5 rounded-md bg-[#EEF4DF] border border-[#B6CDA2] text-emerald-950 text-[11px] font-bold">
+                      <span className="font-bold text-emerald-950">
                         {data.posLabel}
-                        {data.posArabic ? ` · ${data.posArabic}` : ''}
+                        {data.posArabic ? ` (${data.posArabic})` : ''}
                       </span>
+                    )}
+                    {data.verbForm && (
+                      <>
+                        <span aria-hidden="true" className="text-stone-300">·</span>
+                        <span className="font-semibold text-stone-800">{data.verbForm}</span>
+                      </>
                     )}
                     {spacedRoot && (
-                      <span
-                        dir="rtl"
-                        className="px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold font-corpus-ar"
-                      >
-                        الجذر: {spacedRoot}
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-stone-300">·</span>
+                        <span dir="rtl" className="font-bold text-amber-900 font-corpus-ar text-sm">
+                          الجذر: {spacedRoot}
+                        </span>
+                      </>
                     )}
                     {data.lemmaArabic && (
-                      <span
-                        dir="rtl"
-                        className="px-2.5 py-0.5 rounded-md bg-stone-100 border border-stone-300 text-stone-800 text-xs font-corpus-ar"
-                      >
-                        الأصل: {data.lemmaArabic}
-                      </span>
+                      <>
+                        <span aria-hidden="true" className="text-stone-300">·</span>
+                        <span dir="rtl" className="font-semibold text-stone-800 font-corpus-ar text-sm">
+                          الأصل: {data.lemmaArabic}
+                        </span>
+                      </>
                     )}
                   </div>
 
@@ -227,7 +350,7 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                   </div>
 
                   {(data.grammarSummaryEn || data.grammarSummaryAr) && (
-                    <div className="text-xs text-stone-700 space-y-0.5 pt-1 border-t border-stone-100">
+                    <div className="text-xs text-stone-700 space-y-1 pt-2 border-t border-stone-100">
                       {data.grammarSummaryEn && (
                         <div className="capitalize font-medium">{data.grammarSummaryEn}</div>
                       )}
@@ -238,16 +361,46 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                       )}
                     </div>
                   )}
+
+                  {/* Segment-by-Segment Morphology for complete accuracy on compound words */}
+                  {data.segments && data.segments.length > 0 && (
+                    <div className="pt-2 border-t border-stone-100 space-y-1">
+                      <div className="text-[11px] font-semibold text-stone-500">
+                        Morphological Segments · أجزاء الكلمة
+                      </div>
+                      <div className="divide-y divide-stone-100">
+                        {data.segments.map((seg, i) => (
+                          <div
+                            key={i}
+                            className="py-1 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span dir="rtl" className="font-corpus-ar text-lg text-stone-900">
+                                {seg.arabic}
+                              </span>
+                              <span className="font-mono text-[11px] font-semibold text-emerald-900">
+                                {seg.pos}
+                              </span>
+                              <span className="text-stone-600">{seg.posArabic}</span>
+                            </div>
+                            <span className="text-stone-700 capitalize">
+                              {seg.englishDescription}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div className="order-1 sm:order-2 flex flex-col items-center justify-center px-5 py-3 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]">
-                  <span dir="rtl" className="font-corpus-ar text-4xl sm:text-5xl text-stone-900 leading-tight">
+                <div className="order-1 sm:order-2 flex flex-col items-center justify-center px-5 py-3.5 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/80">
+                  <span dir="rtl" className="font-quran text-4xl sm:text-5xl text-stone-900 leading-tight">
                     {data.arabicWord}
                   </span>
                   <button
                     type="button"
                     onClick={playWordAudio}
-                    className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-800 text-white text-[11px] font-bold hover:bg-emerald-900 transition-colors"
+                    className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900 transition-colors"
                   >
                     <Volume2 className="w-3.5 h-3.5" />
                     <span>Pronounce</span>
@@ -255,15 +408,78 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                 </div>
               </div>
 
+              {/* Learning Note & Quick Save Bar */}
+              {onSaveWord && (
+                <div className="rounded-xl border border-[#B6CDA2] bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    maxLength={500}
+                    placeholder="Optional study note for your Learning Folder (e.g., Form IV root difference, mutashabihat)…"
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-stone-300 bg-[#FCF9F0] text-xs text-stone-900 focus:outline-none focus:border-emerald-700"
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isSaved ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSaveNoteUpdate}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] text-xs font-bold text-emerald-950 hover:bg-[#B6CDA2]/45"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{noteSavedFeedback ? 'Note Saved' : 'Update Note'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveWord?.(wordId)}
+                          className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-800 hover:bg-red-100"
+                        >
+                          Remove
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleToggleSave}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900"
+                      >
+                        <Bookmark className="w-3.5 h-3.5" />
+                        <span>حفظ في مجلد التعلم · Save Word</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Verified Verse Context */}
+              {(data.ayahTextUthmani || data.ayahTranslation) && (
+                <div className="rounded-xl border border-[#B6CDA2]/80 bg-white px-4 py-3 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-stone-500">
+                    Verse Context · الآية {surah}:{ayah}
+                  </div>
+                  {data.ayahTextUthmani && (
+                    <p dir="rtl" className="font-quran text-xl text-stone-900 leading-loose">
+                      {data.ayahTextUthmani}
+                    </p>
+                  )}
+                  {data.ayahTranslation && (
+                    <p className="text-xs text-stone-700 leading-relaxed">
+                      {data.ayahTranslation}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Root Overview & Derived Forms */}
               <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
                     <Layers className="w-3.5 h-3.5 text-emerald-800" />
-                    <span>Root Overview & Derived Forms</span>
+                    <span>Root Overview &amp; Derived Forms</span>
                   </div>
                   {data.totalOccurrences > 0 && (
-                    <span className="font-mono-tabular text-[11px] font-bold px-2 py-0.5 rounded bg-[#B6CDA2]/50 text-black">
+                    <span className="font-mono-tabular text-[11px] font-bold text-emerald-900">
                       {data.totalOccurrences} occurrences in Quran
                     </span>
                   )}
@@ -368,17 +584,15 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                               }`}
                             >
                               <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#FCF9F0] border border-[#B6CDA2] text-emerald-950">
+                                <div className="flex items-center gap-2 flex-wrap text-[11px] text-stone-700">
+                                  <span className="font-mono-tabular font-bold text-emerald-950">
                                     {occ.surah}:{occ.ayah}
                                   </span>
                                   {ch && (
-                                    <span className="text-[11px] font-semibold text-stone-700">
-                                      {ch.name_simple}
-                                    </span>
+                                    <span className="font-semibold">{ch.name_simple}</span>
                                   )}
                                   {occ.transliteration && (
-                                    <span className="text-[11px] font-mono text-sky-800">
+                                    <span className="font-mono text-sky-800">
                                       {occ.transliteration}
                                     </span>
                                   )}
