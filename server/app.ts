@@ -7,7 +7,10 @@ import {
   ensureQuranLinguisticsLoaded,
   getAyahLinguistics,
   getCoverageSummary,
+  getVocabularyCatalog,
+  getVocabularyOccurrences,
   getWordRootConcordance,
+  NounVocabCategory,
 } from './quranData.js';
 import { getRecitersCatalog, getSurahAyahTimings } from './recitersData.js';
 import { getSadiTafsir, getTafsirByEdition, isValidTafsirEdition } from './tafsirData.js';
@@ -429,6 +432,60 @@ export function createApp(): express.Express {
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to compute word root concordance' });
+    }
+  });
+
+  app.get('/api/linguistics/vocabulary', async (_req, res) => {
+    try {
+      const catalog = await getVocabularyCatalog();
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json(catalog);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to build Quran vocabulary catalog' });
+    }
+  });
+
+  app.get('/api/linguistics/vocabulary/occurrences', async (req, res) => {
+    const kind = String(req.query.kind || 'root') as 'particle' | 'verb' | 'noun' | 'root';
+    if (!['particle', 'verb', 'noun', 'root'].includes(kind)) {
+      res.status(400).json({ error: 'Invalid vocabulary kind' });
+      return;
+    }
+    const lemma = typeof req.query.lemma === 'string' ? req.query.lemma : undefined;
+    const pos = typeof req.query.pos === 'string' ? req.query.pos : undefined;
+    const verbForm = typeof req.query.verbForm === 'string' ? req.query.verbForm : undefined;
+    const voiceRaw = typeof req.query.voice === 'string' ? req.query.voice : undefined;
+    const voice = voiceRaw === 'ACT' || voiceRaw === 'PASS' ? voiceRaw : undefined;
+    const aspectRaw = typeof req.query.aspect === 'string' ? req.query.aspect : undefined;
+    const aspect =
+      aspectRaw === 'PERF' || aspectRaw === 'IMPF' || aspectRaw === 'IMPV'
+        ? aspectRaw
+        : undefined;
+    const nounCategory =
+      typeof req.query.nounCategory === 'string'
+        ? (req.query.nounCategory as NounVocabCategory)
+        : undefined;
+    const root = typeof req.query.root === 'string' ? req.query.root : undefined;
+    const surah = req.query.surah ? Number(req.query.surah) : undefined;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    try {
+      const result = await getVocabularyOccurrences({
+        kind,
+        lemma,
+        pos,
+        verbForm,
+        voice,
+        aspect,
+        nounCategory,
+        root,
+        surah: surah && Number.isInteger(surah) ? surah : undefined,
+        limit: limit && Number.isInteger(limit) ? limit : undefined,
+      });
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to query vocabulary occurrences' });
     }
   });
 

@@ -21,6 +21,7 @@ import { AudioDivisionView } from './components/AudioDivisionView';
 import { HizbRevisionView } from './components/HizbRevisionView';
 import { TarteelModeView } from './components/TarteelModeView';
 import { LearningFolderView } from './components/LearningFolderView';
+import { VocabularyView } from './components/VocabularyView';
 import { StorageBackupModal } from './components/StorageBackupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PistachioParticles } from './components/PistachioParticles';
@@ -54,6 +55,7 @@ import {
 type ActiveView =
   | 'dashboard'
   | 'revision'
+  | 'vocabulary'
   | 'learning-folder'
   | 'recitation-builder'
   | 'audio-division'
@@ -413,7 +415,18 @@ export default function App() {
                     : 'text-stone-300 hover:text-white'
                 }`}
               >
-                المراجعة · Revision
+                المراجعة
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('vocabulary')}
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                  activeView === 'vocabulary'
+                    ? 'bg-[#B6CDA2] text-black font-bold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                المفردات
               </button>
               <button
                 type="button"
@@ -424,7 +437,7 @@ export default function App() {
                     : 'text-stone-300 hover:text-white'
                 }`}
               >
-                مجلد التعلم · Folder{learningWords.length > 0 ? ` (${learningWords.length})` : ''}
+                مجلد التعلم{learningWords.length > 0 ? ` (${learningWords.length})` : ''}
               </button>
               <button
                 type="button"
@@ -446,7 +459,7 @@ export default function App() {
                     : 'text-stone-300 hover:text-white'
                 }`}
               >
-                تقسيم الصوت · Audio Division
+                تقسيم الصوت
               </button>
               <button
                 type="button"
@@ -463,7 +476,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowStorageModal(true)}
-                title="Cloud Sync & Portable Backup"
+                title="الحفظ السحابي والنسخ الاحتياطي"
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   firebaseUser
                     ? 'border-emerald-500/60 bg-emerald-950/70 text-[#B6CDA2] hover:bg-emerald-900'
@@ -476,7 +489,7 @@ export default function App() {
                   <CloudOff className="w-3.5 h-3.5 text-stone-400" />
                 )}
                 <span className="hidden md:inline">
-                  {syncingCloud ? 'Syncing…' : firebaseUser ? 'Synced' : 'Backup'}
+                  {syncingCloud ? 'جاري المزامنة…' : firebaseUser ? 'متزامن' : 'النسخ'}
                 </span>
               </button>
 
@@ -486,8 +499,8 @@ export default function App() {
         </header>
       )}
 
-      {/* Main Content */}
-      <main className={`flex-1 relative z-10 ${activeRecitationConfig ? 'pb-20' : ''}`}>
+      {/* Main Content (no z-index stacking context here so maximized panels z-[80] sit cleanly above sticky header z-40) */}
+      <main className={`flex-1 ${activeRecitationConfig ? 'pb-20' : ''}`}>
         {activeView === 'dashboard' && (
           <MushafDashboard
             chapters={chapters}
@@ -517,7 +530,7 @@ export default function App() {
         {activeView === 'revision' && (
           <div className="max-w-[1720px] mx-auto px-3 sm:px-5 py-3">
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,44%)_minmax(0,56%)] gap-3 items-stretch">
-              <div className="rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 shadow-2xl flex flex-col min-h-[460px] lg:h-[calc(100vh-88px)]">
+              <div className="relative z-10 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 shadow-2xl flex flex-col min-h-[460px] lg:h-[calc(100vh-88px)]">
                 <TarteelModeView
                   embedUrl={tarteelEmbedUrl}
                   onChangeEmbedUrl={handleChangeTarteelEmbedUrl}
@@ -539,14 +552,52 @@ export default function App() {
           </div>
         )}
 
+        {activeView === 'vocabulary' && (
+          <div className="relative z-10">
+            <VocabularyView
+              chapters={chapters}
+              onJumpToMushaf={(surah, ayah, wordIndex) => {
+                const fallbackPage = chapters.find((c) => c.id === surah)?.pages?.[0] || 1;
+                setExternalJump({
+                  page: fallbackPage,
+                  ayahKey: `${surah}:${ayah}`,
+                  wordIndex,
+                  nonce: Date.now(),
+                });
+                setActiveView('dashboard');
+                fetch(`/api/surah/${surah}/verses`)
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((d) => {
+                    const match = (d?.verses || []).find(
+                      (v: { verse_key?: string; page_number?: number; words?: Array<{ v2_page?: number }> }) =>
+                        v.verse_key === `${surah}:${ayah}`
+                    );
+                    const exactPage =
+                      match?.words?.find((w: { v2_page?: number }) => w.v2_page)?.v2_page ||
+                      match?.page_number;
+                    if (exactPage && exactPage !== fallbackPage) {
+                      setExternalJump({
+                        page: exactPage,
+                        ayahKey: `${surah}:${ayah}`,
+                        wordIndex,
+                        nonce: Date.now(),
+                      });
+                    }
+                  })
+                  .catch(() => {});
+              }}
+            />
+          </div>
+        )}
+
         {activeView === 'learning-folder' && (
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-4">
+          <div className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-5 py-4">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
               className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
             >
-              ← العودة للمصحف · Back to Mushaf
+              ← العودة للمصحف
             </button>
             <LearningFolderView
               words={learningWords}
@@ -590,13 +641,13 @@ export default function App() {
         )}
 
         {activeView === 'recitation-builder' && (
-          <div className="max-w-[1440px] mx-auto px-4 py-4">
+          <div className="relative z-10 max-w-[1440px] mx-auto px-4 py-4">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
               className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
             >
-              ← العودة للمصحف · Back to Mushaf
+              ← العودة للمصحف
             </button>
             <RecitationBuilder
               chapters={chapters}
@@ -617,9 +668,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
-              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
+              className="relative z-10 mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
             >
-              ← العودة للمصحف · Back to Mushaf
+              ← العودة للمصحف
             </button>
             <AudioDivisionView
               chapters={chapters}
@@ -633,13 +684,13 @@ export default function App() {
         )}
 
         {activeView === 'sources' && (
-          <div className="max-w-[1440px] mx-auto px-4 py-4">
+          <div className="relative z-10 max-w-[1440px] mx-auto px-4 py-4">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
               className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
             >
-              ← العودة للمصحف · Back to Mushaf
+              ← العودة للمصحف
             </button>
             <ResearchMatrixView
               reciters={reciters}

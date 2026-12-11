@@ -87,7 +87,7 @@ type InspectorTabId = 'translations' | OptionalTabId;
 type RepeatCount = number | 'inf';
 type PageCanvasSnapshot = { highlight?: string; ink?: string };
 
-const QURAN_FONT_SIZE_KEY = 'bayan_quran_font_size_v1';
+const NAS_FONT_SIZE_KEY = 'bayan_nas_font_size_v1';
 const ENGLISH_FONT_SIZE_KEY = 'bayan_english_font_size_v1';
 const SWIPE_RTL_KEY = 'bayan_swipe_rtl_v1';
 const NAS_WBW_KEY = 'bayan_nas_wbw_v1';
@@ -298,20 +298,24 @@ interface LineWordEntry {
   verseWordIndex: number;
 }
 
+const EMPTY_VOICE_MAPPINGS: CustomVoiceMapping[] = [];
+const EMPTY_CUSTOM_AUDIO_SOURCES: CustomAudioSource[] = [];
+const EMPTY_LEARNING_WORDS: SavedLearningWord[] = [];
+
 export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   chapters,
   reciters,
   initialPage,
   layoutMode = 'landscape',
   activePlayingAyahKey,
-  voiceMappings = [],
-  customAudioSources = [],
+  voiceMappings = EMPTY_VOICE_MAPPINGS,
+  customAudioSources = EMPTY_CUSTOM_AUDIO_SOURCES,
   tarteelEmbedUrl,
   onChangeTarteelEmbedUrl,
   revisionMasks,
   onChangeRevisionMasks,
   firebaseUser,
-  learningWords = [],
+  learningWords = EMPTY_LEARNING_WORDS,
   onSaveLearningWord,
   onRemoveLearningWord,
   onOpenLearningFolder,
@@ -372,9 +376,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   });
   const touchSwipeRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  // Independent Font Sizes applied consistently across 15-Line Mushaf, Nas View, Tarteel, & Translations
-  const [quranFontSize, setQuranFontSize] = useState<number>(() =>
-    loadNumericPref(QURAN_FONT_SIZE_KEY, 26, 18, 56)
+  // Dedicated Font Size for Nas (النص) & English Translations — 15-Line Mushaf stays auto-locked cleanly to the page
+  const [nasFontSize, setNasFontSize] = useState<number>(() =>
+    loadNumericPref(NAS_FONT_SIZE_KEY, 28, 18, 56)
   );
   const [englishFontSize, setEnglishFontSize] = useState<number>(() =>
     loadNumericPref(ENGLISH_FONT_SIZE_KEY, 13, 10, 26)
@@ -383,7 +387,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem(QURAN_FONT_SIZE_KEY, String(quranFontSize));
+      localStorage.setItem(NAS_FONT_SIZE_KEY, String(nasFontSize));
       localStorage.setItem(ENGLISH_FONT_SIZE_KEY, String(englishFontSize));
       localStorage.setItem(SWIPE_RTL_KEY, String(swipeRtl));
       localStorage.setItem(NAS_WBW_KEY, String(nasShowWbw));
@@ -391,7 +395,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     } catch {
       // ignore
     }
-  }, [quranFontSize, englishFontSize, swipeRtl, nasShowWbw, nasTajweed]);
+  }, [nasFontSize, englishFontSize, swipeRtl, nasShowWbw, nasTajweed]);
 
   // Dual-Layer Annotation Canvas State + Undo/Redo History:
   const [activeTool, setActiveTool] = useState<AnnotationTool>('none');
@@ -906,24 +910,18 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     return { byLine, surahHeaderBeforeLine, lineNumbers };
   }, [verses, chapters]);
 
-  // Dynamically compute exact font size for 15-line fit at default 26px, and scroll cleanly if viewport is tight or user enlarges text
+  // Lock exact stable 15-line fit-page font size (never triggers scrollbar feedback loop)
   const mushafFontMetrics = useMemo(() => {
     let visualUnits = 0;
     let maxWordsInLine = 6;
-    let headerCount = 0;
-    let bismillahCount = 0;
-    let rowCount = 0;
 
     for (const ln of mushafLines.lineNumbers) {
       const header = mushafLines.surahHeaderBeforeLine.get(ln);
       if (header) {
-        headerCount++;
-        if (header.showBismillah) bismillahCount++;
-        visualUnits += header.showBismillah ? 2.35 : 1.25;
+        visualUnits += header.showBismillah ? 2.45 : 1.3;
       }
       const entries = mushafLines.byLine.get(ln) || [];
       if (entries.length > 0) {
-        rowCount++;
         visualUnits += 1.0;
         if (entries.length > maxWordsInLine) maxWordsInLine = entries.length;
       }
@@ -934,25 +932,18 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     const availW = Math.max(200, sheetSize.width - 24);
 
     const perRowHeight = availH / units;
-    const byHeight = Math.floor(perRowHeight * 0.58);
+    const byHeight = Math.floor(perRowHeight * 0.56);
     const byWidth = Math.floor(availW / Math.max(16, maxWordsInLine * 1.62));
 
-    const baseGlyphPx = Math.max(11, Math.min(28, Math.min(byHeight, byWidth)));
-    const sizeScale = quranFontSize / 26;
-    const glyphPx = Math.max(10, Math.min(60, Math.round(baseGlyphPx * sizeScale)));
-    const headerPx = Math.max(11, Math.min(40, Math.round(glyphPx * 0.85)));
-
-    const estimatedRequiredH =
-      rowCount * (glyphPx * 1.38 + 4) +
-      headerCount * (headerPx * 1.45 + 12) +
-      bismillahCount * (headerPx * 1.3 + 4);
+    const glyphPx = Math.max(11, Math.min(28, Math.min(byHeight, byWidth)));
+    const headerPx = Math.max(11, Math.min(24, Math.round(glyphPx * 0.85)));
 
     return {
       glyphPx,
       headerPx,
-      allowScroll: quranFontSize > 26 || estimatedRequiredH > availH,
+      allowScroll: false,
     };
-  }, [mushafLines, sheetSize, quranFontSize]);
+  }, [mushafLines, sheetSize]);
 
   // Dual-canvas persistence + Undo/Redo history across page turns & resizes
   const captureCurrentSnapshot = useCallback((): PageCanvasSnapshot => {
@@ -1802,11 +1793,11 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     <section
       className={`${
         mushafMaximized
-          ? 'fixed inset-2 sm:inset-4 z-50'
-          : 'min-w-0 w-full h-full min-h-0 relative'
+          ? 'fixed inset-2 sm:inset-4 z-[80]'
+          : 'min-w-0 w-full h-full min-h-0 relative z-10'
       } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2 sm:p-2.5 shadow-2xl flex flex-col overflow-hidden`}
     >
-      {/* Ultra-Clean Mushaf Header Bar: Single ⚙️ Settings + Skip Buttons + Maximize */}
+      {/* Ultra-Clean Mushaf Header Bar: Single ⚙️ Settings + Nas Size Controls (when Nas) + Skip Buttons + Maximize */}
       <div
         dir="rtl"
         className="h-[38px] shrink-0 flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#B6CDA2]/40 text-xs text-stone-900"
@@ -1836,6 +1827,27 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         <div className="flex items-center gap-1 shrink-0" dir="ltr">
           {mushafMode === 'nas' ? (
             <>
+              <div className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-lg border border-[#B6CDA2] bg-white mr-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNasFontSize((s) => Math.max(18, s - 2))}
+                  title="تصغير خط النص"
+                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-stone-800 hover:bg-[#B6CDA2]/25"
+                >
+                  أ−
+                </button>
+                <span className="font-mono-tabular text-[10px] font-bold text-emerald-900 px-1">
+                  {nasFontSize}px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNasFontSize((s) => Math.min(56, s + 2))}
+                  title="تكبير خط النص"
+                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-stone-800 hover:bg-[#B6CDA2]/25"
+                >
+                  أ+
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setWbwSurahId((s) => Math.max(1, s - 1))}
@@ -2082,51 +2094,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             </button>
           </div>
 
-          {/* 4. Working Quran & English Font Sizes */}
+          {/* 4. English Translation Font Size (Nas Text Size lives directly in the Nas header) */}
           <div className="space-y-2 bg-white p-2.5 rounded-xl border border-[#B6CDA2]/60">
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px] font-bold">
-                <span>Quran Text Size</span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setQuranFontSize((s) => Math.max(18, s - 2))}
-                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
-                  >
-                    −
-                  </button>
-                  <span className="font-mono-tabular text-emerald-800 w-9 text-center">
-                    {quranFontSize}px
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setQuranFontSize((s) => Math.min(56, s + 2))}
-                    className="w-5 h-5 rounded border border-[#B6CDA2] bg-[#FCF9F0] font-bold"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={18}
-                max={56}
-                value={quranFontSize}
-                onChange={(e) => setQuranFontSize(Number(e.target.value))}
-                className="w-full accent-emerald-800"
-              />
-              {quranFontSize !== 26 && (
-                <button
-                  type="button"
-                  onClick={() => setQuranFontSize(26)}
-                  className="text-[10px] font-bold text-emerald-800 hover:underline"
-                >
-                  Reset to Fit-Page Default (26px)
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-1 pt-1 border-t border-stone-200/80">
               <div className="flex items-center justify-between text-[11px] font-bold">
                 <span>English Translation Size</span>
                 <div className="flex items-center gap-1">
@@ -2167,11 +2137,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         ref={sheetRef}
         onTouchStart={handleSheetTouchStart}
         onTouchEnd={handleSheetTouchEnd}
-        className={`mushaf-sheet relative flex-1 min-h-0 w-full rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] px-2.5 sm:px-4 py-1 flex flex-col ${
-          mushafMode === 'mushaf' && mushafFontMetrics.allowScroll
-            ? 'justify-start overflow-y-auto overflow-x-auto custom-scrollbar'
-            : 'justify-between overflow-hidden'
-        }`}
+        className="mushaf-sheet relative flex-1 min-h-0 w-full rounded-xl border border-[#B6CDA2]/60 bg-[#FCF9F0] px-2.5 sm:px-4 py-1 flex flex-col justify-between overflow-hidden"
       >
         {/* Highlighter Layer (z-[15] + mix-blend-multiply keeps BOTH 15-line DOM & opaque PDF/Images 100% readable) */}
         <canvas
@@ -2195,14 +2161,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
         {/* Active View Content (z-10) */}
         {mushafMode === 'custom' ? (
-          <CustomMushafView madaniPage={page} />
+          <CustomMushafView madaniPage={page} chapters={chapters} />
         ) : mushafMode === 'tarteel' ? (
           <div className="relative z-10 flex-1 min-h-0 flex flex-col">
             <TarteelModeView
-              verses={verses}
-              selectedAyahKey={selectedAyahKey}
-              onSelectAyahKey={setSelectedAyahKey}
-              quranFontSize={quranFontSize}
               embedUrl={tarteelEmbedUrl}
               onChangeEmbedUrl={onChangeTarteelEmbedUrl}
               isRevisionSideOpen={tarteelRevisionSplit}
@@ -2317,7 +2279,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                             return (
                               <span
                                 key={w.id}
-                                style={{ fontSize: `${Math.max(16, quranFontSize - 4)}px` }}
+                                style={{ fontSize: `${Math.max(16, nasFontSize - 4)}px` }}
                                 className="self-center font-quran text-[#8E651C] px-1"
                               >
                                 ۝{v.verse_number}
@@ -2349,7 +2311,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                                     setSelectedWordIndex(thisPos);
                                     setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
                                   }}
-                                  style={{ fontSize: `${quranFontSize}px` }}
+                                  style={{ fontSize: `${nasFontSize}px` }}
                                   className="font-quran text-stone-900 leading-snug hover:text-emerald-900"
                                 >
                                   {tjTokens.length > 0
@@ -2399,7 +2361,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                             return (
                               <span
                                 key={w.id}
-                                style={{ fontSize: `${Math.max(16, quranFontSize - 4)}px` }}
+                                style={{ fontSize: `${Math.max(16, nasFontSize - 4)}px` }}
                                 className="font-quran text-[#8E651C] px-0.5"
                               >
                                 ۝{v.verse_number}
@@ -2421,7 +2383,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                                 setSelectedWordIndex(thisPos);
                                 setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
                               }}
-                              style={{ fontSize: `${quranFontSize}px` }}
+                              style={{ fontSize: `${nasFontSize}px` }}
                               className="font-quran text-stone-900 hover:bg-[#B6CDA2]/25 rounded px-0.5"
                             >
                               {tjTokens.length > 0
@@ -2613,7 +2575,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       dir="rtl"
       className={`${
         compact ? 'h-[36px] px-1.5 mb-1.5' : 'h-[42px] px-2.5'
-      } shrink-0 w-full min-w-0 flex items-center justify-between gap-1.5 rounded-xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-lg overflow-x-auto custom-scrollbar whitespace-nowrap`}
+      } relative z-10 shrink-0 w-full min-w-0 flex items-center justify-between gap-1.5 rounded-xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-lg overflow-x-auto custom-scrollbar whitespace-nowrap`}
     >
       <button
         type="button"
@@ -2753,7 +2715,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   const renderDependencyGraphCard = (containerClassName: string, showQuickAyahNav = false) => {
     if (graphMaximized) {
       return (
-        <div className="fixed inset-2 sm:inset-4 z-50 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 sm:p-3.5 shadow-2xl overflow-y-auto custom-scrollbar space-y-4">
+        <div className="fixed inset-2 sm:inset-4 z-[80] rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 sm:p-3.5 shadow-2xl overflow-y-auto custom-scrollbar space-y-4">
           <div className="h-[85vh] min-h-[460px] w-full min-w-0 shrink-0">
             {loadingLing && !ayahLing ? (
               <div className="h-full flex items-center justify-center gap-2 text-stone-500 text-xs bg-white rounded-xl border border-[#B6CDA2]/40">
@@ -2811,7 +2773,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
     return (
       <div
-        className={`${containerClassName} w-full min-w-0 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-1.5 sm:p-2 shadow-xl flex flex-col overflow-hidden`}
+        className={`${containerClassName} relative z-10 w-full min-w-0 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-1.5 sm:p-2 shadow-xl flex flex-col overflow-hidden`}
       >
         {/* Only show Surah/Ayah navigator strip inside 1/4th Split Mode */}
         {showQuickAyahNav && (
@@ -2889,8 +2851,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     <div
       className={`${
         translationsMaximized
-          ? 'fixed inset-2 sm:inset-4 z-50'
-          : `relative ${extraClassName} w-full min-w-0`
+          ? 'fixed inset-2 sm:inset-4 z-[80]'
+          : `relative z-10 ${extraClassName} w-full min-w-0`
       } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2 shadow-xl flex flex-col overflow-hidden`}
     >
       {/* Header Tabs + Settings Gear + Maximize */}
@@ -3055,7 +3017,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                           className="flex flex-col items-center"
                         >
                           <span
-                            style={{ fontSize: `${Math.max(15, quranFontSize * 0.65)}px` }}
+                            style={{ fontSize: `${Math.max(18, Math.round(englishFontSize * 1.45))}px` }}
                             className="font-quran text-stone-900 leading-snug"
                           >
                             {w.arabicFull}
@@ -3717,9 +3679,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   // MODE 1: 1/4th Split-Screen Mode (Only Dependency Graph + Bottom Reciter Bar)
   if (layoutMode === 'quarter') {
     return (
-      <div className="relative z-10 w-full h-screen overflow-hidden p-2 flex flex-col gap-2">
+      <div className="w-full h-screen overflow-hidden p-2 flex flex-col gap-2">
         {renderDependencyGraphCard('flex-1 min-h-0', true)}
-        {renderReciterBar(true)}
+        <div className="relative z-10 shrink-0">{renderReciterBar(true)}</div>
         {renderWordRootModalIfOpen()}
       </div>
     );
@@ -3728,11 +3690,11 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   // MODE 2: Tablet Portrait Mode (Top: Mushaf 62% + Tafsir/Translation 38% OR Revision Side; Middle: Bigger Graph; Bottom: Reciter)
   if (layoutMode === 'portrait') {
     return (
-      <div className="relative z-10 w-full max-w-[1100px] mx-auto px-2.5 sm:px-4 py-2 h-[calc(100vh-49px)] overflow-hidden flex flex-col gap-2">
+      <div className="w-full max-w-[1100px] mx-auto px-2.5 sm:px-4 py-2 h-[calc(100vh-49px)] overflow-hidden flex flex-col gap-2">
         {showRevisionBesideTarteel ? (
           <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 gap-2 overflow-hidden">
             {renderMushafCard(true)}
-            <div className="min-w-0 h-full min-h-0 overflow-y-auto custom-scrollbar">
+            <div className="relative z-10 min-w-0 h-full min-h-0 overflow-y-auto custom-scrollbar">
               <HizbRevisionView
                 revisionMasks={revisionMasks}
                 onChangeRevisionMasks={onChangeRevisionMasks}
@@ -3762,7 +3724,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         )}
 
         {/* Bottom Row: Full-Width Reciter */}
-        {renderReciterBar(false)}
+        <div className="relative z-10 shrink-0">{renderReciterBar(false)}</div>
         {renderWordRootModalIfOpen()}
       </div>
     );
@@ -3770,12 +3732,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
   // MODE 3: Standard Landscape / Desktop Mode (Left: Mushaf/Tarteel; Right: Toolbar + Graph + Tafsir OR Revision Split)
   return (
-    <div className="relative z-10 w-full max-w-[1760px] mx-auto px-3 sm:px-5 py-2.5 h-[calc(100vh-49px)] overflow-hidden">
+    <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-5 py-2.5 h-[calc(100vh-49px)] overflow-hidden">
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,44%)_minmax(0,56%)] gap-3 h-full min-h-0">
         {renderMushafCard(false)}
 
         {showRevisionBesideTarteel ? (
-          <section className="min-w-0 w-full h-full min-h-0 overflow-y-auto custom-scrollbar">
+          <section className="relative z-10 min-w-0 w-full h-full min-h-0 overflow-y-auto custom-scrollbar">
             <HizbRevisionView
               revisionMasks={revisionMasks}
               onChangeRevisionMasks={onChangeRevisionMasks}
@@ -3793,7 +3755,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             {renderAnnotationToolbar(false)}
             {renderDependencyGraphCard('flex-[1.55] min-h-0')}
             {renderTranslationsCard(false, 'flex-[0.85] min-h-0')}
-            {renderReciterBar(false)}
+            <div className="relative z-10 shrink-0">{renderReciterBar(false)}</div>
           </section>
         )}
       </div>

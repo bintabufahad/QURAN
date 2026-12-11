@@ -182,6 +182,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [currentPlaySec, setCurrentPlaySec] = useState<number>(0);
   const [activeSpokenWordIndex, setActiveSpokenWordIndex] = useState<number | null>(null);
   const [sourceAudioUrl, setSourceAudioUrl] = useState<string | null>(null);
+  const sourceAudioUrlRef = useRef<string | null>(null);
+  sourceAudioUrlRef.current = sourceAudioUrl;
   const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
   const [isPlayingSeq, setIsPlayingSeq] = useState(false);
   const [playStatus, setPlayStatus] = useState<string | null>(null);
@@ -254,7 +256,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   // Resolve synced audio URL + word-by-word QDC segment timestamps whenever surah/ayah/reciter changes
   useEffect(() => {
-    if (uploadedAudioName && sourceAudioUrl?.startsWith('blob:')) return;
+    if (uploadedAudioName && sourceAudioUrlRef.current?.startsWith('blob:')) return;
     let cancelled = false;
     const reciter = reciters.find((r) => r.id === reciterId) || reciters[0];
     if (!reciter) return;
@@ -326,7 +328,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [surah, ayah, reciterId, reciters, uploadedAudioName, sourceAudioUrl]);
+  }, [surah, ayah, reciterId, reciters, uploadedAudioName]);
 
   // Rebuild parts whenever words, split points, manual cuts, wordSegments, or duration updates
   useEffect(() => {
@@ -938,8 +940,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     <div
       className={`${
         isMaximized
-          ? 'fixed inset-2 sm:inset-4 z-50 overflow-y-auto'
-          : 'w-full'
+          ? 'fixed inset-2 sm:inset-4 z-[80] overflow-y-auto'
+          : 'w-full relative z-10'
       } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-2xl p-3 sm:p-5 space-y-4`}
     >
       {/* Top Studio Header */}

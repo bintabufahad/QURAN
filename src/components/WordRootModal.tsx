@@ -201,7 +201,7 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
+      className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
       onClick={onClose}
     >
       <div
@@ -471,19 +471,38 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                 </div>
               )}
 
-              {/* Root Overview & Derived Forms */}
+              {/* Root or Particle Overview & Derived Forms */}
               <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
                     <Layers className="w-3.5 h-3.5 text-emerald-800" />
-                    <span>Root Overview &amp; Derived Forms</span>
+                    <span>
+                      {data.rootArabic
+                        ? 'Root Overview & Derived Forms · نظرة عامة على الجذر والمشتقات'
+                        : 'Particle Usage & General Meaning · معاني الحرف وتكراره في القرآن'}
+                    </span>
                   </div>
                   {data.totalOccurrences > 0 && (
-                    <span className="font-mono-tabular text-[11px] font-bold text-emerald-900">
-                      {data.totalOccurrences} occurrences in Quran
+                    <span className="font-mono-tabular text-xs font-extrabold text-emerald-900 bg-[#EEF4DF] border border-[#B6CDA2] px-2.5 py-0.5 rounded-md">
+                      {data.totalOccurrences.toLocaleString()}× in Quran
                     </span>
                   )}
                 </div>
+
+                {(data.particleMeaningAr || data.particleMeaningEn) && (
+                  <div className="rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] p-3 space-y-1.5">
+                    {data.particleMeaningAr && (
+                      <p dir="rtl" className="text-sm font-bold text-emerald-950 leading-relaxed">
+                        {data.particleMeaningAr}
+                      </p>
+                    )}
+                    {data.particleMeaningEn && (
+                      <p className="text-xs text-stone-700 leading-relaxed">
+                        {data.particleMeaningEn}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <p className="text-xs text-stone-700 leading-relaxed">{data.summary}</p>
 
@@ -515,7 +534,7 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                             : 'bg-white border-[#B6CDA2]/60 text-stone-700 hover:bg-[#B6CDA2]/20'
                         }`}
                       >
-                        All Forms ({data.totalOccurrences})
+                        {data.rootArabic ? 'All Forms' : 'All Usages'} ({data.totalOccurrences.toLocaleString()})
                       </button>
                       {formFilterOptions.map((opt) => (
                         <button

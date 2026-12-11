@@ -485,7 +485,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
   return (
     <div className="h-full w-full min-w-0 flex flex-col border border-[#B6CDA2]/60 rounded-xl bg-[#FCF9F0] overflow-hidden">
       {/* Single Compact Top Bar: Graph Switcher Pills + Zoom / SVG / Fullscreen */}
-      <div className="h-[32px] shrink-0 flex items-center justify-between gap-2 px-2 border-b border-[#B6CDA2]/40 bg-[#F4F0E4] overflow-hidden">
+      <div className="min-h-[38px] py-1 px-2.5 shrink-0 flex items-center justify-between gap-2 border-b border-[#B6CDA2]/40 bg-[#F4F0E4] overflow-hidden">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar whitespace-nowrap">
           {graphs.map((g, idx) => (
             <button

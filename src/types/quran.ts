@@ -312,6 +312,8 @@ export interface WordRootConcordanceResponse {
   grammarSummaryEn?: string;
   grammarSummaryAr?: string;
   segments?: WordRootSegmentSummary[];
+  particleMeaningAr?: string;
+  particleMeaningEn?: string;
   wbwTranslation?: string;
   transliteration?: string;
   wordAudioUrl?: string | null;
@@ -323,6 +325,97 @@ export interface WordRootConcordanceResponse {
   totalOccurrences: number;
   sections: WordRootSection[];
   source: 'corpus-dictionary' | 'local-morphology' | 'no-root';
+}
+
+export type NounVocabCategory =
+  | 'ADJ'
+  | 'ACT_PCPL'
+  | 'PASS_PCPL'
+  | 'VN'
+  | 'LOC'
+  | 'T'
+  | 'PN'
+  | 'PRON'
+  | 'DEM'
+  | 'REL'
+  | 'N';
+
+export interface VocabParticleItem {
+  key: string;
+  pos: string;
+  posArabic: string;
+  posLabel: string;
+  lemma: string;
+  arabicSample: string;
+  count: number;
+  categoryKey: string;
+  categoryAr: string;
+  categoryEn: string;
+  meaningAr: string;
+  meaningEn: string;
+  sampleLocation: string;
+}
+
+export interface VocabVerbItem {
+  key: string;
+  lemma: string;
+  rootArabic: string | null;
+  verbForm: string;
+  arabicSample: string;
+  count: number;
+  voices: Array<'ACT' | 'PASS'>;
+  aspects: Array<'PERF' | 'IMPF' | 'IMPV'>;
+  comboCounts: Record<string, number>;
+  sampleLocation: string;
+}
+
+export interface VocabNounItem {
+  key: string;
+  category: NounVocabCategory;
+  categoryAr: string;
+  categoryEn: string;
+  lemma: string;
+  rootArabic: string | null;
+  arabicSample: string;
+  count: number;
+  sampleLocation: string;
+}
+
+export interface VocabRootItem {
+  rootArabic: string;
+  spacedRoot: string;
+  totalCount: number;
+  verbCount: number;
+  nounCount: number;
+  topForms: string[];
+  sampleLocation: string;
+}
+
+export interface VocabularyCatalogPayload {
+  summary: {
+    particleTypes: number;
+    particleOccurrences: number;
+    verbLemmas: number;
+    verbOccurrences: number;
+    nounLemmas: number;
+    nounOccurrences: number;
+    rootCount: number;
+  };
+  particles: VocabParticleItem[];
+  verbFormStats: Array<{
+    form: string;
+    total: number;
+    combos: Record<string, number>;
+  }>;
+  verbs: VocabVerbItem[];
+  nounCategoryCounts: Record<NounVocabCategory, { count: number; uniqueLemmas: number }>;
+  nouns: VocabNounItem[];
+  roots: VocabRootItem[];
+}
+
+export interface VocabularyOccurrencesPayload {
+  totalOccurrences: number;
+  sections: WordRootSection[];
 }
 
 export interface SavedLearningWord {

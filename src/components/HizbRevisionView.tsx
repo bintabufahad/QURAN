@@ -274,7 +274,7 @@ export const HizbRevisionView: React.FC<HizbRevisionViewProps> = ({
   return (
     <div
       className={`${
-        isMaximized ? 'fixed inset-2 sm:inset-4 z-50 overflow-y-auto' : 'w-full'
+        isMaximized ? 'fixed inset-2 sm:inset-4 z-[80] overflow-y-auto' : 'w-full relative z-10'
       } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-2xl p-3 sm:p-5 space-y-4`}
     >
       {/* Top Clock & Stopwatch Strip */}

@@ -3,7 +3,9 @@ export interface CustomMushafMeta {
   name: string;
   type: 'pdf' | 'images';
   totalPages: number;
-  pageOffset: number; // e.g., +2 if PDF page 3 corresponds to Madani Mushaf page 1
+  pageOffset: number; // storedFilePage = madaniPage + pageOffset
+  /** Optional explicit mapping: Madani Quran page (stringified number "1".."604") -> stored file page (1..totalPages) */
+  pageMap?: Record<string, number>;
   syncWithMadaniPage: boolean;
   updatedAt: string;
 }
@@ -48,6 +50,23 @@ export function saveCustomMushafMeta(meta: CustomMushafMeta | null): void {
   } else {
     localStorage.setItem(META_KEY, JSON.stringify(meta));
   }
+}
+
+export function resolveCustomTargetPage(
+  meta: CustomMushafMeta | null,
+  madaniPage: number,
+  standalonePage: number
+): number {
+  if (!meta) return 1;
+  if (!meta.syncWithMadaniPage) {
+    return Math.max(1, Math.min(meta.totalPages, standalonePage));
+  }
+  const mapped = meta.pageMap?.[String(madaniPage)];
+  if (typeof mapped === 'number' && Number.isFinite(mapped)) {
+    return Math.max(1, Math.min(meta.totalPages, mapped));
+  }
+  const raw = madaniPage + (meta.pageOffset || 0);
+  return Math.max(1, Math.min(meta.totalPages, raw));
 }
 
 export async function saveCustomMushafPdf(
@@ -96,18 +115,21 @@ function extractNaturalSortNumber(filename: string): number {
   return Number(m[m.length - 1]) || 0;
 }
 
-export async function saveCustomMushafImages(
-  files: FileList | File[],
-  name = 'My Mushaf Pages',
-  pageOffset = 0
-): Promise<CustomMushafMeta> {
-  const sorted = Array.from(files).sort((a, b) => {
+export function sortImageFilesNaturally(files: FileList | File[]): File[] {
+  return Array.from(files).sort((a, b) => {
     const na = extractNaturalSortNumber(a.name);
     const nb = extractNaturalSortNumber(b.name);
     if (na !== nb) return na - nb;
     return a.name.localeCompare(b.name);
   });
+}
 
+export async function saveCustomMushafImages(
+  orderedFiles: File[],
+  name = 'My Mushaf Pages',
+  pageOffset = 0,
+  pageMap?: Record<string, number>
+): Promise<CustomMushafMeta> {
   const db = await openMushafDb();
   const id = `mushaf-imgs-${Date.now()}`;
 
@@ -116,7 +138,7 @@ export async function saveCustomMushafImages(
     tx.objectStore(PDF_STORE).clear();
     tx.objectStore(IMAGE_STORE).clear();
     const imgStore = tx.objectStore(IMAGE_STORE);
-    sorted.forEach((file, idx) => {
+    orderedFiles.forEach((file, idx) => {
       imgStore.put(file, `${id}:page:${idx + 1}`);
     });
     tx.oncomplete = () => resolve();
@@ -127,8 +149,9 @@ export async function saveCustomMushafImages(
     id,
     name,
     type: 'images',
-    totalPages: sorted.length,
+    totalPages: orderedFiles.length,
     pageOffset,
+    pageMap,
     syncWithMadaniPage: true,
     updatedAt: new Date().toISOString(),
   };
