@@ -40,6 +40,7 @@ import {
 } from '../types/quran';
 import { DependencyGraphCanvas } from './DependencyGraphCanvas';
 import { TafsirSadiCard } from './TafsirSadiCard';
+import { TranslationWithFootnotes } from './TranslationWithFootnotes';
 import { WordGrammarInspector } from './WordGrammarInspector';
 import { WordRootModal } from './WordRootModal';
 import { CustomMushafView } from './CustomMushafView';
@@ -223,11 +224,27 @@ function ensureQbsmlFontStyle(): void {
 
 function cleanTranslationText(raw?: string): string {
   if (!raw) return '';
-  return raw
-    .replace(/<sup[^>]*>(\d+)<\/sup>/gi, ' [$1]')
-    .replace(/<[^>]+>/g, '')
+  const tokens: string[] = [];
+  let idx = 0;
+  let tokenized = raw.replace(
+    /<sup\b([^>]*)>([\s\S]*?)<\/sup>/gi,
+    (_full, attrs: string, inner: string) => {
+      const idMatch = String(attrs || '').match(/foot_note\s*=\s*(?:["']?)(\d+)(?:["']?)/i);
+      const label = String(inner || '').replace(/<[^>]+>/g, '').trim();
+      if (!idMatch || !label) return label ? ` [${label}]` : '';
+      const token = `__SUP_FN_${idx++}__`;
+      tokens.push(`<sup foot_note="${idMatch[1]}">${label}</sup>`);
+      return token;
+    }
+  );
+  tokenized = tokenized
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  for (let i = 0; i < tokens.length; i++) {
+    tokenized = tokenized.replace(`__SUP_FN_${i}__`, tokens[i]);
+  }
+  return tokenized.replace(/\s+([.,;:!?])/g, '$1').trim();
 }
 
 function parseTajweedTokens(raw?: string): Array<{ text: string; ruleClass?: string }> {
@@ -2400,13 +2417,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                     )}
 
                     {fullTrans && (
-                      <p
+                      <TranslationWithFootnotes
+                        text={fullTrans}
                         dir="ltr"
                         style={{ fontSize: `${englishFontSize}px` }}
                         className="pt-1.5 border-t border-stone-200/80 text-stone-800 font-sans leading-relaxed"
-                      >
-                        {fullTrans}
-                      </p>
+                      />
                     )}
                   </div>
                 );
@@ -2971,24 +2987,25 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               <span className="font-bold text-emerald-900 text-[10px] uppercase tracking-wide block mb-0.5">
                 Sahih International
               </span>
-              <p
+              <TranslationWithFootnotes
+                text={sahihTranslationText}
+                fallbackText="Loading Sahih International translation…"
                 style={{ fontSize: `${englishFontSize}px` }}
                 className="text-stone-900 leading-relaxed font-sans"
-              >
-                {sahihTranslationText || 'Loading Sahih International translation…'}
-              </p>
+              />
             </div>
 
             <div className="pt-1.5 border-t border-stone-200">
               <span className="font-bold text-amber-900 text-[10px] uppercase tracking-wide block mb-0.5">
-                Al-Hilali & Muhsin Khan
+                Al-Hilali &amp; Muhsin Khan
               </span>
-              <p
+              <TranslationWithFootnotes
+                text={muhsinKhanTranslationText}
+                fallbackText="Loading Al-Hilali & Muhsin Khan translation…"
                 style={{ fontSize: `${englishFontSize}px` }}
                 className="text-stone-900 leading-relaxed font-sans"
-              >
-                {muhsinKhanTranslationText || 'Loading Al-Hilali & Muhsin Khan translation…'}
-              </p>
+                accentClassName="text-amber-900 hover:text-amber-950"
+              />
             </div>
 
             {ayahLing?.words && ayahLing.words.length > 0 && (

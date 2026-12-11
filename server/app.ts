@@ -6,6 +6,7 @@ import { getCacheDir } from './cacheDir.js';
 import {
   ensureQuranLinguisticsLoaded,
   getAyahLinguistics,
+  getAyahUthmaniFallback,
   getCoverageSummary,
   getVocabularyCatalog,
   getVocabularyOccurrences,
@@ -19,11 +20,111 @@ interface ChapterCache {
   chapters: unknown[];
 }
 
+interface CachedSurahVerseTrans {
+  textUthmani: string;
+  sahih: string;
+  muhsinKhan: string;
+}
+
 let chaptersCache: ChapterCache | null = null;
 const mushafPageCache = new Map<number, unknown>();
 const surahVersesCache = new Map<number, unknown>();
 const qdcSurahSegmentsCache = new Map<string, any>();
 const hizbQuarterMetaCache = new Map<number, any>();
+const surahTranslationsMemCache = new Map<number, Record<string, CachedSurahVerseTrans>>();
+const footnoteMemCache = new Map<string, { id: string; text: string; languageName: string }>();
+
+function sanitizeTranslationPreservingFootnotes(raw: string): string {
+  if (!raw) return '';
+  const tokens: string[] = [];
+  let idx = 0;
+  const supRegex = /<sup\b([^>]*)>([\s\S]*?)<\/sup>/gi;
+  let tokenized = raw.replace(supRegex, (_full, attrs: string, inner: string) => {
+    const idMatch = String(attrs || '').match(/foot_note\s*=\s*(?:["']?)(\d+)(?:["']?)/i);
+    const label = String(inner || '').replace(/<[^>]+>/g, '').trim();
+    if (!idMatch || !label) {
+      return label ? ` [${label}]` : '';
+    }
+    const token = `__SUP_FN_${idx++}__`;
+    tokens.push(`<sup foot_note="${idMatch[1]}">${label}</sup>`);
+    return token;
+  });
+
+  tokenized = tokenized
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  for (let i = 0; i < tokens.length; i++) {
+    tokenized = tokenized.replace(`__SUP_FN_${i}__`, tokens[i]);
+  }
+  return tokenized.replace(/\s+([.,;:!?])/g, '$1').trim();
+}
+
+function sanitizeFootnoteText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+\n/g, '\n')
+    .replace(/\n\s+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+async function getSurahTranslationsCached(
+  surah: number
+): Promise<Record<string, CachedSurahVerseTrans>> {
+  if (surahTranslationsMemCache.has(surah)) {
+    return surahTranslationsMemCache.get(surah)!;
+  }
+
+  const transDir = path.join(getCacheDir(), 'translations');
+  const filePath = path.join(transDir, `surah-${surah}.json`);
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        surahTranslationsMemCache.set(surah, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // Re-fetch on corrupt cache
+  }
+
+  const map: Record<string, CachedSurahVerseTrans> = {};
+  let page = 1;
+  let totalPages = 1;
+  while (page <= totalPages) {
+    const url = `https://api.quran.com/api/v4/verses/by_chapter/${surah}?words=false&fields=text_uthmani,verse_key&translations=20,203&translation_fields=text,resource_id&per_page=300&page=${page}`;
+    const data = await fetchQuranComJson(url);
+    const verses = Array.isArray(data?.verses) ? data.verses : [];
+    for (const v of verses) {
+      if (!v?.verse_key) continue;
+      const rawTranslations: Array<{ resource_id: number; text: string }> =
+        Array.isArray(v.translations) ? v.translations : [];
+      const sahihRaw = rawTranslations.find((t) => t.resource_id === 20)?.text || '';
+      const khanRaw = rawTranslations.find((t) => t.resource_id === 203)?.text || '';
+      map[v.verse_key] = {
+        textUthmani: String(v.text_uthmani || '').trim(),
+        sahih: sanitizeTranslationPreservingFootnotes(sahihRaw),
+        muhsinKhan: sanitizeTranslationPreservingFootnotes(khanRaw),
+      };
+    }
+    totalPages = Number(data?.pagination?.total_pages || 1);
+    page++;
+  }
+
+  surahTranslationsMemCache.set(surah, map);
+  try {
+    fs.mkdirSync(transDir, { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(map), 'utf-8');
+  } catch {
+    // Ignore disk cache write errors
+  }
+  return map;
+}
 
 function mapReciterToQdcId(reciterId?: string): number {
   const id = String(reciterId || '').toLowerCase();
@@ -267,16 +368,10 @@ export function createApp(): express.Express {
       const verseData = quranVerseRes?.verse || null;
       const rawTranslations: Array<{ resource_id: number; text: string }> =
         verseData?.translations || [];
-      const cleanTransHtml = (raw: string) =>
-        raw
-          .replace(/<sup[^>]*>(\d+)<\/sup>/gi, ' [$1]')
-          .replace(/<[^>]+>/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
       const sahihRaw = rawTranslations.find((t) => t.resource_id === 20)?.text || '';
       const khanRaw = rawTranslations.find((t) => t.resource_id === 203)?.text || '';
-      const sahihTranslation = cleanTransHtml(sahihRaw);
-      const muhsinKhanTranslation = cleanTransHtml(khanRaw);
+      const sahihTranslation = sanitizeTranslationPreservingFootnotes(sahihRaw);
+      const muhsinKhanTranslation = sanitizeTranslationPreservingFootnotes(khanRaw);
       const wbwTranslations: Record<
         number,
         { translation: string; transliteration: string; audioUrl: string | null; textTajweed: string }
@@ -408,30 +503,123 @@ export function createApp(): express.Express {
 
       const rawTranslations: Array<{ resource_id: number; text: string }> =
         verseObj?.translations || [];
-      const cleanTrans = (raw: string) =>
-        raw
-          .replace(/<sup[^>]*>(\d+)<\/sup>/gi, ' [$1]')
-          .replace(/<[^>]+>/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
       const sahihRaw = rawTranslations.find((t) => t.resource_id === 20)?.text || '';
       const khanRaw = rawTranslations.find((t) => t.resource_id === 203)?.text || '';
-      const ayahTranslation = cleanTrans(sahihRaw || khanRaw || '');
-      const ayahTextUthmani = verseObj?.text_uthmani || '';
+      let sahihTranslation = sanitizeTranslationPreservingFootnotes(sahihRaw);
+      let muhsinKhanTranslation = sanitizeTranslationPreservingFootnotes(khanRaw);
+      let ayahTextUthmani = verseObj?.text_uthmani || '';
+
+      if (!sahihTranslation && !muhsinKhanTranslation) {
+        const surahMap = await getSurahTranslationsCached(surah).catch(() => null);
+        const cachedEntry = surahMap?.[`${surah}:${ayah}`];
+        if (cachedEntry) {
+          sahihTranslation = cachedEntry.sahih;
+          muhsinKhanTranslation = cachedEntry.muhsinKhan;
+          if (!ayahTextUthmani && cachedEntry.textUthmani) {
+            ayahTextUthmani = cachedEntry.textUthmani;
+          }
+        }
+      }
+      if (!ayahTextUthmani) {
+        ayahTextUthmani = await getAyahUthmaniFallback(surah, ayah).catch(() => '');
+      }
+      const ayahTranslation = sahihTranslation || muhsinKhanTranslation || '';
 
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
       res.json({
         ...rootData,
         arabicWord: rootData.arabicWord || uthmaniWordText,
-        wbwTranslation,
-        transliteration,
+        wbwTranslation: rootData.wbwTranslation || wbwTranslation,
+        transliteration: rootData.transliteration || transliteration,
         wordAudioUrl,
         pageNumber: wordPageNumber || Number(verseObj?.page_number) || undefined,
         ayahTextUthmani,
         ayahTranslation,
+        sahihTranslation,
+        muhsinKhanTranslation,
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to compute word root concordance' });
+    }
+  });
+
+  app.get('/api/translation/footnote/:id', async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!/^\d+$/.test(id)) {
+      res.status(400).json({ error: 'Invalid footnote id' });
+      return;
+    }
+
+    try {
+      if (footnoteMemCache.has(id)) {
+        res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+        res.json(footnoteMemCache.get(id));
+        return;
+      }
+
+      const fnDir = path.join(getCacheDir(), 'footnotes');
+      const filePath = path.join(fnDir, `${id}.json`);
+      if (fs.existsSync(filePath)) {
+        try {
+          const cached = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+          if (cached && typeof cached.text === 'string') {
+            footnoteMemCache.set(id, cached);
+            res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+            res.json(cached);
+            return;
+          }
+        } catch {
+          // Re-fetch on corrupt cache
+        }
+      }
+
+      const data = await fetchQuranComJson(`https://api.quran.com/api/v4/foot_notes/${id}`);
+      const fn = data?.foot_note;
+      const payload = {
+        id,
+        text: sanitizeFootnoteText(fn?.text || ''),
+        languageName: String(fn?.language_name || 'english'),
+      };
+      footnoteMemCache.set(id, payload);
+      try {
+        fs.mkdirSync(fnDir, { recursive: true });
+        fs.writeFileSync(filePath, JSON.stringify(payload), 'utf-8');
+      } catch {
+        // Ignore write error
+      }
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json(payload);
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to load translation footnote' });
+    }
+  });
+
+  app.get('/api/linguistics/verse-translations', async (req, res) => {
+    const surah = Number(req.query.surah || 0);
+    const ayah = Number(req.query.ayah || 0);
+    if (!Number.isInteger(surah) || surah < 1 || surah > 114 || !Number.isInteger(ayah) || ayah < 1) {
+      res.status(400).json({ error: 'Invalid surah or ayah coordinate' });
+      return;
+    }
+
+    try {
+      const ayahKey = `${surah}:${ayah}`;
+      const surahMap = await getSurahTranslationsCached(surah);
+      const entry = surahMap[ayahKey];
+      const verseTextUthmani =
+        entry?.textUthmani || (await getAyahUthmaniFallback(surah, ayah).catch(() => ''));
+
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.json({
+        ayahKey,
+        surah,
+        ayah,
+        verseTextUthmani,
+        sahihTranslation: entry?.sahih || '',
+        muhsinKhanTranslation: entry?.muhsinKhan || '',
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to load verse translations' });
     }
   });
 

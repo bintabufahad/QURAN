@@ -272,6 +272,7 @@ export interface WordRootOccurrence {
   wordIndex: number;
   transliteration?: string;
   translation: string;
+  morphLabel?: string;
   beforeArabic: string;
   targetArabic: string;
   afterArabic: string;
@@ -281,6 +282,11 @@ export interface WordRootSection {
   heading: string;
   formLabel: string;
   meaning?: string;
+  pastFormAr?: string;
+  presentFormAr?: string;
+  singularAr?: string;
+  pluralAr?: string;
+  meaningVariants?: string[];
   occurrences: WordRootOccurrence[];
 }
 
@@ -308,18 +314,22 @@ export interface WordRootConcordanceResponse {
   lemmaArabic?: string | null;
   posLabel?: string;
   posArabic?: string;
+  isParticle?: boolean;
   verbForm?: string | null;
   grammarSummaryEn?: string;
   grammarSummaryAr?: string;
   segments?: WordRootSegmentSummary[];
   particleMeaningAr?: string;
   particleMeaningEn?: string;
+  rootCoreMeaning?: string;
   wbwTranslation?: string;
   transliteration?: string;
   wordAudioUrl?: string | null;
   pageNumber?: number;
   ayahTextUthmani?: string;
   ayahTranslation?: string;
+  sahihTranslation?: string;
+  muhsinKhanTranslation?: string;
   summary: string;
   derivedForms: string[];
   totalOccurrences: number;
@@ -362,6 +372,9 @@ export interface VocabVerbItem {
   rootArabic: string | null;
   verbForm: string;
   arabicSample: string;
+  pastFormAr?: string;
+  presentFormAr?: string;
+  meaningSummary?: string;
   count: number;
   voices: Array<'ACT' | 'PASS'>;
   aspects: Array<'PERF' | 'IMPF' | 'IMPV'>;
@@ -377,6 +390,9 @@ export interface VocabNounItem {
   lemma: string;
   rootArabic: string | null;
   arabicSample: string;
+  singularAr?: string;
+  pluralAr?: string;
+  meaningSummary?: string;
   count: number;
   sampleLocation: string;
 }

@@ -124,7 +124,7 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'لام الأمر',
     categoryEn: 'Imperative Lam',
     meaningAr: 'لام الأمر: حرف جزم يدخل على الفعل المضارع فيحوله إلى صيغة الطلب والأمر.',
-    meaningEn: 'Let (him/them), should, must (jussive command prefix on imperfect verb).',
+    meaningEn: 'Let (him/them), should, must (مجزوم command prefix on imperfect verb).',
   },
   'DIST::ل': {
     categoryKey: 'discourse',
@@ -261,12 +261,12 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'حرف توكيد ونصب',
     categoryEn: 'Accusative Particle (Inna)',
     meaningAr: '«إِنَّ»: حرف مشبه بالفعل ينصب المبتدأ ويرفع الخبر، يفيد التوكيد وتحقيق المعنى.',
-    meaningEn: 'Indeed, verily, surely (emphatic particle governing subject in accusative).',
+    meaningEn: 'Indeed, verily, surely (emphatic particle governing its subject in منصوب).',
   },
   'ACC::أَنّ': {
     categoryKey: 'acc_inna',
     categoryAr: 'حرف توكيد ومصدري',
-    categoryEn: 'Accusative Particle (Anna)',
+    categoryEn: 'Inna Sister (Anna)',
     meaningAr: '«أَنَّ»: حرف توكيد ونصب يؤول مع اسمه وخبره بمصدر.',
     meaningEn: 'That, indeed that (subordinating emphatic particle).',
   },
@@ -280,9 +280,9 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
   'ACC::لٰكِنّ': {
     categoryKey: 'acc_inna',
     categoryAr: 'حرف استدراك ونصب',
-    categoryEn: 'Accusative Amendment Particle',
+    categoryEn: 'Amendment Particle (Lakinna)',
     meaningAr: '«لَٰكِنَّ»: من أخوات «إن» تفيد الاستدراك (تقرير حكم يزيل توهم ضده).',
-    meaningEn: 'But, however, yet (followed by noun/pronoun in accusative).',
+    meaningEn: 'But, however, yet (followed by noun/pronoun in منصوب).',
   },
   'ACC::كَأَنّ': {
     categoryKey: 'acc_inna',
@@ -319,21 +319,21 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'لا الناهية الجازمة',
     categoryEn: 'Prohibition Particle',
     meaningAr: '«لا» الناهية: تجزم الفعل المضارع وتفيد طلب الكف والترك والنهي.',
-    meaningEn: 'Do not! (jussive prohibitive particle).',
+    meaningEn: 'Do not! (مجزوم prohibitive particle).',
   },
   'NEG::ما': {
     categoryKey: 'neg_pro',
     categoryAr: 'حرف نفي',
     categoryEn: 'Negative Particle',
     meaningAr: '«ما» النافية: تنفي الجملة الاسمية أو الفعل الماضي أو المضارع في الحال.',
-    meaningEn: 'Not, never, did not (negation of verbs and nominal clauses).',
+    meaningEn: 'Not, never, did not (negates verbs and noun-headed sentences).',
   },
   'NEG::لَم': {
     categoryKey: 'neg_pro',
     categoryAr: 'حرف نفي وجزم وقلب',
-    categoryEn: 'Negative Jussive Particle',
+    categoryEn: 'Negative (مجزوم) Particle',
     meaningAr: '«لَمْ»: تنفي الفعل المضارع وتجزمه وتقلب زمانه إلى الماضي.',
-    meaningEn: 'Did not, has not (negates imperfect verb and shifts meaning to past).',
+    meaningEn: 'Did not, has not (negates imperfect verb into مجزوم and shifts meaning to past).',
   },
   'NEG::إِن': {
     categoryKey: 'neg_pro',
@@ -347,14 +347,14 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'حرف نفي ونصب واستقبال',
     categoryEn: 'Emphatic Future Negation',
     meaningAr: '«لَنْ»: تنصب المضارع وتنفي وقوعه في المستقبل نفياً مؤكداً.',
-    meaningEn: 'Will never, shall not (emphatic future negation).',
+    meaningEn: 'Will never, shall not (emphatic future negation governing منصوب).',
   },
   'NEG::لَمّا': {
     categoryKey: 'neg_pro',
     categoryAr: 'حرف نفي وجزم (لمّا)',
     categoryEn: 'Negative ("Not Yet") Particle',
     meaningAr: '«لَمَّا»: تنفي المضارع وتجزمه وتفيد استمرار النفي إلى وقت التكلم (لم يقع بعد).',
-    meaningEn: 'Not yet (jussive negation up to the present moment).',
+    meaningEn: 'Not yet (مجزوم negation up to the present moment).',
   },
   'NEG::كَي': {
     categoryKey: 'neg_pro',
@@ -449,7 +449,7 @@ const EXACT_PARTICLE_LEXICON: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'ما المصدرية (والظرفية)',
     categoryEn: 'Subordinating Ma',
     meaningAr: '«ما» المصدرية تؤول مع الفعل بمصدر، والمصدرية الظرفية بمعنى «مدة دوام».',
-    meaningEn: 'That which, as long as (nominalizing or temporal-duration ma).',
+    meaningEn: 'That which, as long as (verbal-noun forming or temporal-duration ma).',
   },
   'SUB::لَو': {
     categoryKey: 'cond_exp',
@@ -685,7 +685,7 @@ const POS_FALLBACK_ENTRY: Record<string, ParticleLexiconEntry> = {
     categoryAr: 'حرف جر',
     categoryEn: 'Preposition',
     meaningAr: 'حرف جر يربط الاسم الذي بعده بالفعل أو معناه.',
-    meaningEn: 'Arabic preposition governing the following noun in the genitive case.',
+    meaningEn: 'Arabic preposition governing the following noun in مجرور.',
   },
   CONJ: {
     categoryKey: 'conj',
@@ -725,9 +725,9 @@ const POS_FALLBACK_ENTRY: Record<string, ParticleLexiconEntry> = {
   ACC: {
     categoryKey: 'acc_inna',
     categoryAr: 'حرف ناسخ',
-    categoryEn: 'Accusative Particle',
+    categoryEn: 'Inna & Sisters (حرف نصب)',
     meaningAr: 'من «إنّ» وأخواتها: يدخل على الجملة الاسمية فينصب المبتدأ ويرفع الخبر.',
-    meaningEn: 'Accusative sister of inna governing nominal sentence subject.',
+    meaningEn: 'Sister of inna governing its subject in منصوب and predicate in مرفوع.',
   },
   COND: {
     categoryKey: 'cond_exp',
@@ -759,14 +759,216 @@ const POS_FALLBACK_ENTRY: Record<string, ParticleLexiconEntry> = {
   },
 };
 
+const NON_PARTICLE_POS = new Set(['N', 'PN', 'ADJ', 'LOC', 'T', 'PRON', 'DEM', 'REL', 'V']);
+
+export function isParticlePos(pos: string): boolean {
+  return !NON_PARTICLE_POS.has(pos);
+}
+
+const ROOTLESS_NOUN_LEXICON: Record<string, { ar: string; en: string }> = {
+  'ذُو': {
+    ar: 'ذُو / ذَاتُ / أُولُو: اسم بمعنى صاحب أو صاحبة (أو جهة وناحية في مثل «ذات اليمين»).',
+    en: 'Possessor of, owner of, endowed with (or "side/direction" in spatial phrases like dhat al-yamin).',
+  },
+  'ذَات': {
+    ar: 'ذَات: مؤنث «ذو» بمعنى صاحبة أو ذات (أو جهة وناحية).',
+    en: 'Possessor of, full of (feminine of dhu), or direction/side.',
+  },
+  'أُولُو': {
+    ar: 'أُولُو / أُولَات: أصحاب (ذوو العقول أو الصفات).',
+    en: 'Possessors of, people endowed with.',
+  },
+  'كُلّ': {
+    ar: 'كُلّ: اسم يفيد الإحاطة والشمول لجميع الأفراد أو الأجزاء.',
+    en: 'Every, all, each, entirety.',
+  },
+  'بَعْض': {
+    ar: 'بَعْض: اسم يدل على جزء أو طائفة من الكل.',
+    en: 'Some, a part of, one another.',
+  },
+  'غَيْر': {
+    ar: 'غَيْر: اسم يفيد المغايرة والنفي لما بعده (سوى / بخلاف).',
+    en: 'Other than, besides, non-, without.',
+  },
+  'مِثْل': {
+    ar: 'مِثْل: اسم بمعنى شبيه ونظير ومماثل.',
+    en: 'Like, similar to, equivalent to, the likeness of.',
+  },
+  'أَيّ': {
+    ar: 'أَيّ: اسم استفهام أو شرط أو موصول أو صفة للكمال بحسب السياق.',
+    en: 'Which, whichever, any, what.',
+  },
+  'عِنْد': {
+    ar: 'عِنْد: ظرف مكان أو زمان يدل على الحضور والقرب والملكية.',
+    en: 'With, at, near, in the presence of, from.',
+  },
+  'بَيْن': {
+    ar: 'بَيْن: ظرف مكان أو زمان يدل على الوسط والبينونة.',
+    en: 'Between, among, in front of, in the midst of.',
+  },
+  'قَبْل': {
+    ar: 'قَبْل: ظرف زمان يدل على التقدم الزمني.',
+    en: 'Before, previously, earlier than.',
+  },
+  'بَعْد': {
+    ar: 'بَعْد: ظرف زمان يدل على التأخر الزمني.',
+    en: 'After, afterwards, beyond.',
+  },
+  'فَوْق': {
+    ar: 'فَوْق: ظرف مكان يدل على العلو والارتفاع.',
+    en: 'Above, over, upon, higher than.',
+  },
+  'تَحْت': {
+    ar: 'تَحْت: ظرف مكان يدل على الانخفاض والسفلية.',
+    en: 'Under, beneath, below.',
+  },
+  'دُون': {
+    ar: 'دُون: ظرف بمعنى غير أو سوى أو دون منزلة.',
+    en: 'Besides, instead of, other than, short of, beneath.',
+  },
+  'مَع': {
+    ar: 'مَع: ظرف أو اسم يدل على المصاحبة والاقتران.',
+    en: 'With, together with, along with.',
+  },
+  'لَدَى': {
+    ar: 'لَدَى / لَدُن: ظرف بمعنى عند (حضور أو قرب خاص).',
+    en: 'With, from, in the presence of.',
+  },
+  'لَدُن': {
+    ar: 'لَدُن: ظرف بمعنى عند يدل على القرب الشديد والاختصاص.',
+    en: 'From (the presence of), directly from.',
+  },
+  'حَيْث': {
+    ar: 'حَيْثُ: ظرف مكان مبني على الضم يدل على المكان أو الموضع.',
+    en: 'Where, wherever, from where.',
+  },
+  'إِذ': {
+    ar: 'إِذْ: ظرف زمان للماضي (تذكر حين كان كذا) وقد يأتي للتعليل.',
+    en: 'When (referring to past time), since, because.',
+  },
+  'إِذَا': {
+    ar: 'إِذَا: ظرف لما يستقبل من الزمان متضمن معنى الشرط غالباً.',
+    en: 'When, whenever (usually conditional for future/general occurrence).',
+  },
+  'آل': {
+    ar: 'آل: أهل الرجل وأتباعه وخاصته.',
+    en: 'Family, household, people, or followers of.',
+  },
+  'أَب': {
+    ar: 'أَب: الوالد أو الجد أو العم في الاستعمال القرآني.',
+    en: 'Father, forefather, ancestor.',
+  },
+  'أَخ': {
+    ar: 'أَخ: الشقيق في النسب أو الأخ في الدين والصحبة.',
+    en: 'Brother (by blood, faith, or kinship).',
+  },
+  'ابْن': {
+    ar: 'ابْن: الولد أو المنسوب إلى شيء (كابن السبيل).',
+    en: 'Son, child, descendant, or one associated with (e.g., wayfarer).',
+  },
+  'يَد': {
+    ar: 'يَد: العضو المعروف أو النعمة والقدرة والملك.',
+    en: 'Hand, power, authority, or favor.',
+  },
+  'دَم': {
+    ar: 'دَم: السائل الحيوي في العروق (دم القتيل أو الذبيحة).',
+    en: 'Blood, bloodshed.',
+  },
+  'شَفَة': {
+    ar: 'شَفَة: شفة الإنسان.',
+    en: 'Lip.',
+  },
+  'سَنَة': {
+    ar: 'سَنَة: العام الواحد (اثنا عشر شهراً) أو الجدب والقحط.',
+    en: 'Year (or year of hardship/drought).',
+  },
+  'الَّذِي': {
+    ar: 'الَّذِي / الَّذِينَ: اسم موصول يربط ما قبله بجملة الصلة.',
+    en: 'Who, whom, which, the one who, those who.',
+  },
+  'الَّتِي': {
+    ar: 'الَّتِي / اللَّاتِي / اللَّائِي: اسم موصول للمؤنث.',
+    en: 'Who, which, the one (fem.) who, those (fem.) who.',
+  },
+  'ذَٰلِكَ': {
+    ar: 'ذَٰلِكَ / ذَٰلِكُمْ: اسم إشارة للبعيد (مذكراً) للتعظيم أو الإشارة البعيدة.',
+    en: 'That, such (far demonstrative).',
+  },
+  'تِلْكَ': {
+    ar: 'تِلْكَ: اسم إشارة للمؤنث البعيد أو جمع غير العاقل.',
+    en: 'That, those (feminine / non-human plural demonstrative).',
+  },
+  'هَٰذَا': {
+    ar: 'هَٰذَا / هَٰذِهِ: اسم إشارة للقريب.',
+    en: 'This (near demonstrative).',
+  },
+  'أُولَٰئِكَ': {
+    ar: 'أُولَٰئِكَ: اسم إشارة لجمع العقلاء البعيد.',
+    en: 'Those (plural demonstrative).',
+  },
+  'مَنْ': {
+    ar: 'مَنْ: اسم موصول أو استفهامي أو شرطي للعاقل (بمعنى الذي أو أيّ شخص).',
+    en: 'Who, whoever, the one who.',
+  },
+  'مَا': {
+    ar: 'مَا: اسم موصول أو شرطي أو استفهامي لغير العاقل (بمعنى الذي).',
+    en: 'What, whatever, that which.',
+  },
+};
+
 export function lookupParticleLexicon(pos: string, lemma?: string): ParticleLexiconEntry {
   const cleanLem = (lemma || '').trim();
+  const stripTashkeel = (s: string) => s.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '');
+  const normLem = stripTashkeel(cleanLem);
+
+  if (!isParticlePos(pos)) {
+    const exactNom = ROOTLESS_NOUN_LEXICON[cleanLem];
+    if (exactNom) {
+      return {
+        categoryKey: 'discourse',
+        categoryAr: pos === 'LOC' ? 'ظرف مكان' : pos === 'T' ? 'ظرف زمان' : pos === 'ADJ' ? 'صفة' : 'اسم قرآني',
+        categoryEn: pos === 'LOC' ? 'Location Adverb' : pos === 'T' ? 'Time Adverb' : pos === 'ADJ' ? 'Adjective' : 'Quranic Noun',
+        meaningAr: exactNom.ar,
+        meaningEn: exactNom.en,
+      };
+    }
+    for (const [k, v] of Object.entries(ROOTLESS_NOUN_LEXICON)) {
+      if (stripTashkeel(k) === normLem) {
+        return {
+          categoryKey: 'discourse',
+          categoryAr: pos === 'LOC' ? 'ظرف مكان' : pos === 'T' ? 'ظرف زمان' : pos === 'ADJ' ? 'صفة' : 'اسم قرآني',
+          categoryEn: pos === 'LOC' ? 'Location Adverb' : pos === 'T' ? 'Time Adverb' : pos === 'ADJ' ? 'Adjective' : 'Quranic Noun',
+          meaningAr: v.ar,
+          meaningEn: v.en,
+        };
+      }
+    }
+
+    const posMetaMap: Record<string, { ar: string; en: string; descAr: string; descEn: string }> = {
+      N: { ar: 'اسم', en: 'Noun', descAr: `اسم قرآني (${cleanLem || '—'}) يرد بصيغ إعرابية متعددة حسب موقعه.`, descEn: `Quranic noun ("${cleanLem || '—'}") occurring across different contextual usages.` },
+      PN: { ar: 'اسم علم', en: 'Proper Noun', descAr: `اسم علم (${cleanLem || '—'}) يدل على مسمى معين في القرآن.`, descEn: `Proper noun ("${cleanLem || '—'}") referring to a specific name in the Quran.` },
+      ADJ: { ar: 'صفة', en: 'Adjective', descAr: `صفة / نعت (${cleanLem || '—'}) تصف الاسم في السياق القرآني.`, descEn: `Adjective ("${cleanLem || '—'}") describing an attribute.` },
+      LOC: { ar: 'ظرف مكان', en: 'Location Adverb', descAr: `ظرف أو اسم مكان (${cleanLem || '—'}) يدل على الجهة أو الموضع.`, descEn: `Noun/adverb of place ("${cleanLem || '—'}").` },
+      T: { ar: 'ظرف زمان', en: 'Time Adverb', descAr: `ظرف أو اسم زمان (${cleanLem || '—'}) يدل على الوقت.`, descEn: `Noun/adverb of time ("${cleanLem || '—'}").` },
+      PRON: { ar: 'ضمير', en: 'Pronoun', descAr: 'ضمير يدل على المتكلم أو المخاطب أو الغائب.', descEn: 'Arabic pronoun referring to 1st, 2nd, or 3rd person.' },
+      DEM: { ar: 'اسم إشارة', en: 'Demonstrative', descAr: 'اسم إشارة للقريب أو البعيد.', descEn: 'Demonstrative noun ("this, that, these, those").' },
+      REL: { ar: 'اسم موصول', en: 'Relative Pronoun', descAr: 'اسم موصول يربط جملة الصلة بما قبله.', descEn: 'Relative pronoun ("who, which, that which").' },
+    };
+    const meta = posMetaMap[pos] || posMetaMap.N;
+    return {
+      categoryKey: 'discourse',
+      categoryAr: meta.ar,
+      categoryEn: meta.en,
+      meaningAr: meta.descAr,
+      meaningEn: meta.descEn,
+    };
+  }
+
   const key = `${pos}::${cleanLem}`;
   if (EXACT_PARTICLE_LEXICON[key]) return EXACT_PARTICLE_LEXICON[key];
 
   // Try matching exact POS with stripped diacritics if needed
-  const stripTashkeel = (s: string) => s.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '');
-  const normTarget = `${pos}::${stripTashkeel(cleanLem)}`;
+  const normTarget = `${pos}::${normLem}`;
   for (const [k, v] of Object.entries(EXACT_PARTICLE_LEXICON)) {
     const [kPos, kLem] = k.split('::');
     if (`${kPos}::${stripTashkeel(kLem)}` === normTarget) {
@@ -781,6 +983,6 @@ export function lookupParticleLexicon(pos: string, lemma?: string): ParticleLexi
     categoryAr: 'حرف معنى',
     categoryEn: 'Quranic Particle',
     meaningAr: 'أداة ربط أو معنى نحوي في النص القرآني.',
-    meaningEn: 'Invariable Arabic functional particle in the Quran.',
+    meaningEn: 'Arabic functional particle in the Quran.',
   };
 }

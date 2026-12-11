@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Chapter, SavedLearningWord } from '../types/quran';
 import { buildLearningWordId } from '../utils/cloudSyncStore';
+import { TranslationWithFootnotes } from './TranslationWithFootnotes';
 import { WordRootModal } from './WordRootModal';
 
 interface LearningFolderViewProps {
@@ -317,9 +318,10 @@ export const LearningFolderView: React.FC<LearningFolderViewProps> = ({
                         </p>
                       )}
                       {w.ayahTranslation && (
-                        <p className="text-[11.5px] text-stone-600 leading-relaxed">
-                          {w.ayahTranslation}
-                        </p>
+                        <TranslationWithFootnotes
+                          text={w.ayahTranslation}
+                          className="text-[11.5px] text-stone-600 leading-relaxed"
+                        />
                       )}
                     </div>
                   )}

@@ -4,6 +4,8 @@ import {
   Loader2,
   ArrowUpRight,
   ArrowDownUp,
+  ChevronDown,
+  ChevronUp,
   BookOpen,
   Layers,
   X,
@@ -18,6 +20,8 @@ import {
   VocabularyCatalogPayload,
   WordRootSection,
 } from '../types/quran';
+import { TranslationWithFootnotes } from './TranslationWithFootnotes';
+import { fetchVerseTranslations, VerseTranslationsPayload } from '../utils/verseTranslationsClient';
 
 interface VocabularyViewProps {
   chapters: Chapter[];
@@ -88,6 +92,11 @@ interface SelectedInspection {
   subtitle: string;
   meaningAr?: string;
   meaningEn?: string;
+  pastFormAr?: string;
+  presentFormAr?: string;
+  singularAr?: string;
+  pluralAr?: string;
+  rootCoreMeaning?: string;
   countHint: number;
   summary?: string;
   derivedForms?: string[];
@@ -126,9 +135,13 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
   // Roots sort
   const [rootSortOrder, setRootSortOrder] = useState<'desc' | 'asc'>('desc');
 
-  // Selected occurrence inspection drawer/panel
+  // Selected occurrence inspection drawer/panel + verse expander state
   const [inspection, setInspection] = useState<SelectedInspection | null>(null);
   const [occurrenceFilter, setOccurrenceFilter] = useState('');
+  const [expandedOccKeys, setExpandedOccKeys] = useState<Record<string, boolean>>({});
+  const [versePayloads, setVersePayloads] = useState<Record<string, VerseTranslationsPayload>>({});
+  const [loadingVerseKeys, setLoadingVerseKeys] = useState<Record<string, boolean>>({});
+  const [verseErrors, setVerseErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (cachedCatalogMemory) {
@@ -298,7 +311,10 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
         const matchAr =
           stripDiacritics(v.lemma).includes(qAr) ||
           stripDiacritics(v.arabicSample).includes(qAr) ||
-          (v.rootArabic ? stripDiacritics(v.rootArabic).includes(qAr) : false);
+          (v.pastFormAr ? stripDiacritics(v.pastFormAr).includes(qAr) : false) ||
+          (v.presentFormAr ? stripDiacritics(v.presentFormAr).includes(qAr) : false) ||
+          (v.rootArabic ? stripDiacritics(v.rootArabic).includes(qAr) : false) ||
+          (v.meaningSummary ? v.meaningSummary.toLowerCase().includes(qLow) : false);
         if (!matchAr) continue;
       }
       out.push({ item: v, filteredCount: cnt });
@@ -333,7 +349,10 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
       return (
         stripDiacritics(n.lemma).includes(qAr) ||
         stripDiacritics(n.arabicSample).includes(qAr) ||
+        (n.singularAr ? stripDiacritics(n.singularAr).includes(qAr) : false) ||
+        (n.pluralAr ? stripDiacritics(n.pluralAr).includes(qAr) : false) ||
         (n.rootArabic ? stripDiacritics(n.rootArabic).includes(qAr) : false) ||
+        (n.meaningSummary ? n.meaningSummary.toLowerCase().includes(qLow) : false) ||
         n.categoryAr.includes(searchQuery.trim()) ||
         n.categoryEn.toLowerCase().includes(qLow)
       );
@@ -358,13 +377,39 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
     return list;
   }, [catalog, searchQuery, rootSortOrder]);
 
+  // ── Verse Expander Toggle ────────────────────────────────────────────────
+  const toggleOccurrenceExpand = (occKey: string, occSurah: number, occAyah: number) => {
+    const nextOpen = !expandedOccKeys[occKey];
+    setExpandedOccKeys((prev) => ({ ...prev, [occKey]: nextOpen }));
+    if (!nextOpen) return;
+
+    const ayahKey = `${occSurah}:${occAyah}`;
+    if (versePayloads[ayahKey] || loadingVerseKeys[ayahKey]) return;
+
+    setLoadingVerseKeys((prev) => ({ ...prev, [ayahKey]: true }));
+    fetchVerseTranslations(occSurah, occAyah)
+      .then((payload) => {
+        setVersePayloads((prev) => ({ ...prev, [ayahKey]: payload }));
+      })
+      .catch((err) => {
+        setVerseErrors((prev) => ({
+          ...prev,
+          [ayahKey]: err?.message || 'Failed to load full ayah translations',
+        }));
+      })
+      .finally(() => {
+        setLoadingVerseKeys((prev) => ({ ...prev, [ayahKey]: false }));
+      });
+  };
+
   // ── Inspection Loaders ───────────────────────────────────────────────────
   const inspectParticle = async (p: VocabParticleItem) => {
     setOccurrenceFilter('');
+    setExpandedOccKeys({});
     setInspection({
       kind: 'particle',
       titleAr: p.lemma,
-      subtitle: `${p.posArabic} · ${p.posLabel}`,
+      subtitle: `${p.posLabel} (${p.posArabic})`,
       meaningAr: p.meaningAr,
       meaningEn: p.meaningEn,
       countHint: p.count,
@@ -401,18 +446,22 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
 
   const inspectVerb = async (v: VocabVerbItem, filteredCount: number) => {
     setOccurrenceFilter('');
+    setExpandedOccKeys({});
     const formMeta = VERB_FORM_LABELS[v.verbForm];
     const parts = [
-      formMeta ? `${formMeta.ar} · ${formMeta.roman}` : `Form ${v.verbForm}`,
-      v.rootArabic ? `الجذر: ${v.rootArabic.split('').join(' ')}` : '',
-      selectedVoice !== 'ALL' ? VOICE_LABELS[selectedVoice].ar : '',
-      selectedAspect !== 'ALL' ? ASPECT_LABELS[selectedAspect].ar : '',
+      formMeta ? `${formMeta.roman} (${formMeta.ar})` : `Form ${v.verbForm}`,
+      v.rootArabic ? `Root: ${v.rootArabic.split('').join(' ')}` : '',
+      selectedVoice !== 'ALL' ? `${VOICE_LABELS[selectedVoice].en} (${VOICE_LABELS[selectedVoice].ar})` : '',
+      selectedAspect !== 'ALL' ? `${ASPECT_LABELS[selectedAspect].en} (${ASPECT_LABELS[selectedAspect].ar})` : '',
     ].filter(Boolean);
 
     setInspection({
       kind: 'verb',
       titleAr: v.lemma,
       subtitle: parts.join(' · '),
+      meaningEn: v.meaningSummary,
+      pastFormAr: v.pastFormAr,
+      presentFormAr: v.presentFormAr,
       countHint: filteredCount,
       sections: [],
       totalOccurrences: filteredCount,
@@ -449,14 +498,18 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
 
   const inspectNoun = async (n: VocabNounItem) => {
     setOccurrenceFilter('');
+    setExpandedOccKeys({});
     const parts = [
-      `${n.categoryAr} · ${n.categoryEn}`,
-      n.rootArabic ? `الجذر: ${n.rootArabic.split('').join(' ')}` : 'بلا جذر',
+      `${n.categoryEn} (${n.categoryAr})`,
+      n.rootArabic ? `Root: ${n.rootArabic.split('').join(' ')}` : 'Rootless Lemma',
     ];
     setInspection({
       kind: 'noun',
       titleAr: n.lemma,
       subtitle: parts.join(' · '),
+      meaningEn: n.meaningSummary,
+      singularAr: n.singularAr,
+      pluralAr: n.pluralAr,
       countHint: n.count,
       sections: [],
       totalOccurrences: n.count,
@@ -491,11 +544,12 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
 
   const inspectRoot = async (r: VocabRootItem) => {
     setOccurrenceFilter('');
+    setExpandedOccKeys({});
     const [s, a, w] = r.sampleLocation.split(':').map(Number);
     setInspection({
       kind: 'root',
       titleAr: r.spacedRoot,
-      subtitle: `${r.totalCount.toLocaleString()}× في القرآن · ${r.verbCount} أفعال · ${r.nounCount} أسماء`,
+      subtitle: `${r.totalCount.toLocaleString()}× in Quran · ${r.verbCount} Verbs · ${r.nounCount} Nouns`,
       countHint: r.totalCount,
       sections: [],
       totalOccurrences: r.totalCount,
@@ -515,6 +569,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
         prev
           ? {
               ...prev,
+              rootCoreMeaning: data.rootCoreMeaning,
               summary: data.summary,
               derivedForms: data.derivedForms || [],
               sections: data.sections || [],
@@ -541,6 +596,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
           (o) =>
             o.location.includes(q) ||
             o.translation.toLowerCase().includes(q) ||
+            (o.morphLabel?.toLowerCase().includes(q) ?? false) ||
             o.targetArabic.includes(occurrenceFilter.trim()) ||
             o.beforeArabic.includes(occurrenceFilter.trim()) ||
             o.afterArabic.includes(occurrenceFilter.trim()) ||
@@ -583,16 +639,16 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
           <div>
             <h1 className="text-base sm:text-lg font-extrabold text-emerald-950 flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-emerald-800 shrink-0" />
-              <span>مفردات القرآن الكريم · الحروف والأفعال والأسماء والجذور</span>
+              <span>Quranic Vocabulary · مفردات القرآن</span>
             </h1>
             <p className="text-xs text-stone-600 mt-0.5">
-              {catalog.summary.particleTypes.toLocaleString()} نوعاً للحروف ({catalog.summary.particleOccurrences.toLocaleString()} موضعاً)
+              {catalog.summary.particleTypes.toLocaleString()} Particles ({catalog.summary.particleOccurrences.toLocaleString()})
               {' · '}
-              {catalog.summary.verbLemmas.toLocaleString()} فعلاً ({catalog.summary.verbOccurrences.toLocaleString()} موضعاً)
+              {catalog.summary.verbLemmas.toLocaleString()} Verbs ({catalog.summary.verbOccurrences.toLocaleString()})
               {' · '}
-              {catalog.summary.nounLemmas.toLocaleString()} اسماً ({catalog.summary.nounOccurrences.toLocaleString()} موضعاً)
+              {catalog.summary.nounLemmas.toLocaleString()} Nouns ({catalog.summary.nounOccurrences.toLocaleString()})
               {' · '}
-              {catalog.summary.rootCount.toLocaleString()} جذراً قرآنياً
+              {catalog.summary.rootCount.toLocaleString()} Roots
             </p>
           </div>
 
@@ -657,12 +713,12 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
                   activeTab === 'particles'
-                    ? 'ابحث عن حرف أو معنى (مِنْ، إنَّ، preposition, negation...)'
+                    ? 'Search particle or meaning (مِنْ، إنَّ، preposition, negation...)'
                     : activeTab === 'verbs'
-                    ? 'ابحث عن فعل أو جذر (علم، أنزل، استغفر...)'
+                    ? 'Search verb, root, or English meaning (علم، send, forgive...)'
                     : activeTab === 'nouns'
-                    ? 'ابحث عن اسم أو جذر (رحيم، مرسل، كتاب...)'
-                    : 'ابحث عن جذر قرآني (أله، رحم، علم...)'
+                    ? 'Search noun, root, or meaning (رحيم، messenger, book...)'
+                    : 'Search Quranic root (أله، رحم، علم...)'
                 }
                 className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-xs text-stone-900 focus:outline-none focus:border-emerald-800"
               />
@@ -677,8 +733,8 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                 <ArrowDownUp className="w-3.5 h-3.5" />
                 <span>
                   {rootSortOrder === 'desc'
-                    ? 'الترتيب: الأكثر تكراراً ← الأقل'
-                    : 'الترتيب: الأقل تكراراً ← الأكثر'}
+                    ? 'Frequency: High → Low'
+                    : 'Frequency: Low → High'}
                 </span>
               </button>
             )}
@@ -1012,9 +1068,9 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-0.5">
+                        <div className="space-y-0.5 min-w-0">
                           <div className="text-[11px] font-bold text-emerald-900">
-                            {formMeta ? formMeta.ar : `Form ${v.verbForm}`}
+                            {formMeta ? `${formMeta.roman} · ${formMeta.ar}` : `Form ${v.verbForm}`}
                           </div>
                           {v.rootArabic && (
                             <div dir="rtl" className="text-xs font-semibold text-amber-900">
@@ -1022,16 +1078,40 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                             </div>
                           )}
                         </div>
-                        <span dir="rtl" className="font-quran text-2xl text-stone-900 leading-none">
+                        <span dir="rtl" className="font-quran text-2xl text-stone-900 leading-none shrink-0">
                           {v.lemma}
                         </span>
                       </div>
+
+                      {v.meaningSummary && (
+                        <p className="text-xs font-semibold text-stone-900 line-clamp-2">
+                          {v.meaningSummary}
+                        </p>
+                      )}
+
+                      {(v.pastFormAr || v.presentFormAr) && (
+                        <div
+                          dir="rtl"
+                          className="text-[11.5px] text-stone-700 flex items-center gap-2 flex-wrap"
+                        >
+                          {v.pastFormAr && (
+                            <span>
+                              الماضي: <strong className="font-corpus-ar text-sm text-emerald-950">{v.pastFormAr}</strong>
+                            </span>
+                          )}
+                          {v.presentFormAr && (
+                            <span>
+                              المضارع: <strong className="font-corpus-ar text-sm text-emerald-950">{v.presentFormAr}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between gap-2 text-[11px] text-stone-600 pt-1.5 border-t border-stone-100">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {v.voices.map((vo) => (
                             <span key={vo} className="font-semibold">
-                              {VOICE_LABELS[vo].ar}
+                              {VOICE_LABELS[vo].en}
                             </span>
                           ))}
                           <span>·</span>
@@ -1054,7 +1134,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                     onClick={() => setVisibleLimit((v) => v + 100)}
                     className="px-4 py-2 rounded-lg border border-[#B6CDA2] bg-white text-xs font-bold text-emerald-950 hover:bg-[#B6CDA2]/25"
                   >
-                    عرض المزيد ({filteredVerbs.length - visibleLimit} متبقي)
+                    Show More ({filteredVerbs.length - visibleLimit} remaining)
                   </button>
                 </div>
               )}
@@ -1081,22 +1161,47 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-0.5">
+                        <div className="space-y-0.5 min-w-0">
                           <div className="text-[11px] font-bold text-emerald-900">
-                            {n.categoryAr}
+                            {n.categoryEn} · {n.categoryAr}
                           </div>
                           {n.rootArabic ? (
                             <div dir="rtl" className="text-xs font-semibold text-amber-900">
                               الجذر: {n.rootArabic.split('').join(' ')}
                             </div>
                           ) : (
-                            <div className="text-[11px] text-stone-500">{n.categoryEn}</div>
+                            <div className="text-[11px] text-stone-500">Rootless Form</div>
                           )}
                         </div>
-                        <span dir="rtl" className="font-quran text-2xl text-stone-900 leading-none">
+                        <span dir="rtl" className="font-quran text-2xl text-stone-900 leading-none shrink-0">
                           {n.lemma}
                         </span>
                       </div>
+
+                      {n.meaningSummary && (
+                        <p className="text-xs font-semibold text-stone-900 line-clamp-2">
+                          {n.meaningSummary}
+                        </p>
+                      )}
+
+                      {(n.singularAr || n.pluralAr) && (
+                        <div
+                          dir="rtl"
+                          className="text-[11.5px] text-stone-700 flex items-center gap-2 flex-wrap"
+                        >
+                          {n.singularAr && (
+                            <span>
+                              المفرد: <strong className="font-corpus-ar text-sm text-emerald-950">{n.singularAr}</strong>
+                            </span>
+                          )}
+                          {n.pluralAr && (
+                            <span>
+                              الجمع: <strong className="font-corpus-ar text-sm text-emerald-950">{n.pluralAr}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       <div className="pt-1.5 border-t border-stone-100 flex items-center justify-between text-[11px]">
                         <span className="text-stone-500">{n.categoryEn}</span>
                         <span className="font-mono-tabular font-extrabold text-emerald-900">
@@ -1188,7 +1293,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                     {inspection.titleAr}
                   </span>
                   <span className="font-mono-tabular text-xs font-extrabold text-emerald-900 bg-white border border-[#B6CDA2] px-2 py-0.5 rounded-md">
-                    {inspection.totalOccurrences.toLocaleString()}× في القرآن
+                    {inspection.totalOccurrences.toLocaleString()}× in Quran
                   </span>
                 </div>
                 <p className="text-xs text-stone-700 font-medium truncate mt-0.5">
@@ -1206,16 +1311,70 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-3.5 space-y-3">
-              {(inspection.meaningAr || inspection.meaningEn) && (
-                <div className="rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] p-3 space-y-1">
+              {(inspection.meaningAr ||
+                inspection.meaningEn ||
+                inspection.pastFormAr ||
+                inspection.presentFormAr ||
+                inspection.singularAr ||
+                inspection.pluralAr) && (
+                <div className="rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] p-3 space-y-1.5">
                   {inspection.meaningAr && (
                     <p dir="rtl" className="text-sm font-bold text-emerald-950">
                       {inspection.meaningAr}
                     </p>
                   )}
                   {inspection.meaningEn && (
-                    <p className="text-xs text-stone-700">{inspection.meaningEn}</p>
+                    <p className="text-xs font-semibold text-stone-800">
+                      Quranic Meanings: {inspection.meaningEn}
+                    </p>
                   )}
+                  {(inspection.pastFormAr || inspection.presentFormAr) && (
+                    <div className="text-xs text-emerald-950 flex items-center gap-3 flex-wrap pt-0.5">
+                      {inspection.pastFormAr && (
+                        <span>
+                          Past (الماضي):{' '}
+                          <strong dir="rtl" className="font-corpus-ar text-sm">
+                            {inspection.pastFormAr}
+                          </strong>
+                        </span>
+                      )}
+                      {inspection.presentFormAr && (
+                        <span>
+                          Present (المضارع):{' '}
+                          <strong dir="rtl" className="font-corpus-ar text-sm">
+                            {inspection.presentFormAr}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(inspection.singularAr || inspection.pluralAr) && (
+                    <div className="text-xs text-emerald-950 flex items-center gap-3 flex-wrap pt-0.5">
+                      {inspection.singularAr && (
+                        <span>
+                          Singular (المفرد):{' '}
+                          <strong dir="rtl" className="font-corpus-ar text-sm">
+                            {inspection.singularAr}
+                          </strong>
+                        </span>
+                      )}
+                      {inspection.pluralAr && (
+                        <span>
+                          Plural (الجمع):{' '}
+                          <strong dir="rtl" className="font-corpus-ar text-sm">
+                            {inspection.pluralAr}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inspection.rootCoreMeaning && (
+                <div className="rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] px-3 py-2 text-xs text-stone-800">
+                  <span className="font-bold text-emerald-950">Quranic Meanings · المعاني القرآنية: </span>
+                  <span>{inspection.rootCoreMeaning}</span>
                 </div>
               )}
 
@@ -1223,7 +1382,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                 <div className="rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] p-3 space-y-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
                     <Layers className="w-3.5 h-3.5 text-emerald-800" />
-                    <span>المشتقات والأوزان في القرآن</span>
+                    <span>Derived Forms · المشتقات والأوزان في القرآن</span>
                   </div>
                   <p className="text-xs text-stone-700 leading-relaxed">{inspection.summary}</p>
                   {inspection.derivedForms && inspection.derivedForms.length > 0 && (
@@ -1244,7 +1403,9 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
               {inspection.loading ? (
                 <div className="py-12 flex flex-col items-center justify-center gap-2 text-stone-600">
                   <Loader2 className="w-6 h-6 animate-spin text-emerald-800" />
-                  <span className="text-xs font-medium">جاري استخراج الآيات والمواضع القرآنية…</span>
+                  <span className="text-xs font-medium">
+                    Loading Quranic verses, meanings &amp; grammar…
+                  </span>
                 </div>
               ) : inspection.error ? (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
@@ -1258,7 +1419,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       type="text"
                       value={occurrenceFilter}
                       onChange={(e) => setOccurrenceFilter(e.target.value)}
-                      placeholder="تصفية الآيات بالسورة أو رقم الآية (مثال: 2:255)…"
+                      placeholder="Filter by meaning, surah, or ayah (e.g. 2:255)…"
                       className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-xs text-stone-900 focus:outline-none"
                     />
                   </div>
@@ -1268,53 +1429,188 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       key={`${sec.heading}-${sIdx}`}
                       className="rounded-xl border border-[#B6CDA2]/70 overflow-hidden"
                     >
-                      <div className="px-3 py-2 bg-[#EEF4DF] border-b border-[#B6CDA2]/60 flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-emerald-950">{sec.heading}</span>
+                      <div className="px-3 py-2 bg-[#EEF4DF] border-b border-[#B6CDA2]/60 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-emerald-950">
+                            {sec.formLabel || sec.heading}
+                            {sec.meaning ? ` — “${sec.meaning}”` : ''}
+                          </span>
+                          <span className="text-[11px] font-mono-tabular font-semibold text-stone-700 shrink-0">
+                            {sec.occurrences.length}×
+                          </span>
+                        </div>
+
+                        {(sec.pastFormAr || sec.presentFormAr || sec.singularAr || sec.pluralAr) && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-emerald-950">
+                            {sec.pastFormAr && (
+                              <span>
+                                Past (الماضي):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.pastFormAr}
+                                </span>
+                              </span>
+                            )}
+                            {sec.presentFormAr && (
+                              <span>
+                                Present (المضارع):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.presentFormAr}
+                                </span>
+                              </span>
+                            )}
+                            {sec.singularAr && (
+                              <span>
+                                Singular (المفرد):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.singularAr}
+                                </span>
+                              </span>
+                            )}
+                            {sec.pluralAr && (
+                              <span>
+                                Plural (الجمع):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.pluralAr}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {sec.meaningVariants && sec.meaningVariants.length > 0 && (
+                          <div className="text-[11px] text-stone-700">
+                            <span className="font-semibold text-stone-800">Meanings: </span>
+                            <span>{sec.meaningVariants.join(' · ')}</span>
+                          </div>
+                        )}
                       </div>
+
                       <div className="divide-y divide-stone-100">
                         {sec.occurrences.map((occ, oIdx) => {
                           const ch = chapterMap.get(occ.surah);
-                          return (
-                            <button
-                              key={`${occ.location}-${oIdx}`}
-                              type="button"
-                              onClick={() => onJumpToMushaf(occ.surah, occ.ayah, occ.wordIndex)}
-                              className="w-full text-left px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FCF9F0] transition-colors"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center gap-2 text-[11px] text-stone-700">
-                                  <span className="font-mono-tabular font-bold text-emerald-950">
-                                    {occ.surah}:{occ.ayah}
-                                  </span>
-                                  {ch && (
-                                    <span className="font-bold text-stone-800">
-                                      {ch.name_arabic} ({ch.name_simple})
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-xs text-stone-600 line-clamp-1">
-                                  {occ.translation}
-                                </p>
-                              </div>
+                          const occKey = `${sIdx}-${occ.location}-${oIdx}`;
+                          const isExpanded = Boolean(expandedOccKeys[occKey]);
+                          const ayahKey = `${occ.surah}:${occ.ayah}`;
+                          const verseData = versePayloads[ayahKey];
+                          const isLoadingVerse = Boolean(loadingVerseKeys[ayahKey]);
+                          const verseError = verseErrors[ayahKey];
 
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div
-                                  dir="rtl"
-                                  className="font-corpus-ar text-lg text-stone-800 text-right"
-                                >
-                                  {occ.beforeArabic && (
-                                    <span className="text-stone-400">{occ.beforeArabic} </span>
-                                  )}
-                                  <span className="text-emerald-900 font-bold underline decoration-[#B6CDA2] decoration-2 underline-offset-4">
-                                    {occ.targetArabic}
-                                  </span>
-                                  {occ.afterArabic && (
-                                    <span className="text-stone-400"> {occ.afterArabic}</span>
+                          return (
+                            <div key={occKey} className="bg-white">
+                              <button
+                                type="button"
+                                onClick={() => toggleOccurrenceExpand(occKey, occ.surah, occ.ayah)}
+                                className="w-full text-left px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#FCF9F0] transition-colors"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2 flex-wrap text-[11px] text-stone-700">
+                                    <span className="font-mono-tabular font-bold text-emerald-950">
+                                      {occ.surah}:{occ.ayah}
+                                    </span>
+                                    {ch && (
+                                      <span className="font-bold text-stone-800">
+                                        {ch.name_simple} ({ch.name_arabic})
+                                      </span>
+                                    )}
+                                    {occ.transliteration && (
+                                      <span className="font-mono text-sky-800">
+                                        {occ.transliteration}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs font-bold text-stone-900">
+                                    {occ.translation}
+                                  </p>
+                                  {occ.morphLabel && (
+                                    <p className="text-[11px] text-stone-600">{occ.morphLabel}</p>
                                   )}
                                 </div>
-                                <ArrowUpRight className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
-                              </div>
-                            </button>
+
+                                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                                  <div
+                                    dir="rtl"
+                                    className="font-corpus-ar text-lg text-stone-800 text-right"
+                                  >
+                                    {occ.beforeArabic && (
+                                      <span className="text-stone-400">{occ.beforeArabic} </span>
+                                    )}
+                                    <span className="text-emerald-900 font-bold underline decoration-[#B6CDA2] decoration-2 underline-offset-4">
+                                      {occ.targetArabic}
+                                    </span>
+                                    {occ.afterArabic && (
+                                      <span className="text-stone-400"> {occ.afterArabic}</span>
+                                    )}
+                                  </div>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-4 h-4 text-emerald-900 shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-4 h-4 text-emerald-800 shrink-0" />
+                                  )}
+                                </div>
+                              </button>
+
+                              {isExpanded && (
+                                <div className="px-3.5 py-3 bg-[#FCF9F0] border-t border-[#B6CDA2]/40 space-y-2.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold text-stone-600">
+                                      Full Ayah {occ.surah}:{occ.ayah}
+                                      {ch ? ` · ${ch.name_simple} (${ch.name_arabic})` : ''}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => onJumpToMushaf(occ.surah, occ.ayah, occ.wordIndex)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[11px] font-bold text-emerald-950 hover:bg-[#EEF4DF] transition-colors shrink-0"
+                                    >
+                                      <span>Go to Ayah</span>
+                                      <ArrowUpRight className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {isLoadingVerse ? (
+                                    <div className="py-2 flex items-center gap-2 text-xs text-stone-600">
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-800" />
+                                      <span>Loading full verse &amp; translations…</span>
+                                    </div>
+                                  ) : verseError ? (
+                                    <div className="text-xs text-red-700">{verseError}</div>
+                                  ) : verseData ? (
+                                    <div className="space-y-2">
+                                      {verseData.verseTextUthmani && (
+                                        <p
+                                          dir="rtl"
+                                          className="font-quran text-xl text-stone-900 leading-loose"
+                                        >
+                                          {verseData.verseTextUthmani}
+                                        </p>
+                                      )}
+                                      {verseData.sahihTranslation && (
+                                        <div className="pt-1.5 border-t border-stone-200/70 space-y-0.5">
+                                          <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-900 block">
+                                            Sahih International
+                                          </span>
+                                          <TranslationWithFootnotes
+                                            text={verseData.sahihTranslation}
+                                            className="text-xs text-stone-800 leading-relaxed"
+                                          />
+                                        </div>
+                                      )}
+                                      {verseData.muhsinKhanTranslation && (
+                                        <div className="pt-1.5 border-t border-stone-200/70 space-y-0.5">
+                                          <span className="text-[10px] font-bold uppercase tracking-wide text-amber-900 block">
+                                            Al-Hilali &amp; Muhsin Khan
+                                          </span>
+                                          <TranslationWithFootnotes
+                                            text={verseData.muhsinKhanTranslation}
+                                            className="text-xs text-stone-800 leading-relaxed"
+                                            accentClassName="text-amber-900 hover:text-amber-950"
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              )}
+                            </div>
                           );
                         })}
                       </div>

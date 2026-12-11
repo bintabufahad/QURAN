@@ -4,7 +4,7 @@ import path from 'path';
 import readline from 'readline';
 import { createExtractorFromData } from 'node-unrar-js';
 import { getCacheDir } from './cacheDir.js';
-import { lookupParticleLexicon } from './particleLexicon.js';
+import { isParticlePos, lookupParticleLexicon } from './particleLexicon.js';
 
 const require = createRequire(import.meta.url);
 
@@ -132,7 +132,7 @@ export const POS_INFO: Record<string, { en: string; ar: string; color: string }>
   COND: { en: 'Conditional', ar: 'أداة شرط', color: '#C2410C' },
   RES: { en: 'Restriction Particle', ar: 'أداة حصر', color: '#9333EA' },
   SUB: { en: 'Subordinating Conj.', ar: 'حرف مصدري', color: '#78716C' },
-  ACC: { en: 'Accusative Particle', ar: 'حرف نصب', color: '#B45309' },
+  ACC: { en: 'Inna & Sisters (حرف نصب)', ar: 'حرف نصب', color: '#B45309' },
   VOC: { en: 'Vocative Particle', ar: 'حرف نداء', color: '#0F6E54' },
   LOC: { en: 'Location Adverb', ar: 'ظرف مكان', color: '#0369A1' },
   T: { en: 'Time Adverb', ar: 'ظرف زمان', color: '#0369A1' },
@@ -165,36 +165,36 @@ export const POS_INFO: Record<string, { en: string; ar: string; color: string }>
 };
 
 export const RELATION_INFO: Record<string, { ar: string; en: string; desc: string }> = {
-  subj: { ar: 'فاعل', en: 'Subject', desc: 'Doer/subject of a verbal clause (marfuʿ)' },
-  obj: { ar: 'مفعول به', en: 'Direct Object', desc: 'Direct object receiving the verb action (mansub)' },
-  poss: { ar: 'مضاف إليه', en: 'Possessive (Idafa)', desc: 'Genitive noun completing a construct phrase (idafa)' },
-  gen: { ar: 'مجرور', en: 'Genitive Object', desc: 'Noun governed in genitive case by a preposition' },
+  subj: { ar: 'فاعل', en: 'Subject', desc: 'Doer/subject of a verbal clause (مرفوع)' },
+  obj: { ar: 'مفعول به', en: 'Direct Object', desc: 'Direct object receiving the verb action (منصوب)' },
+  poss: { ar: 'مضاف إليه', en: 'Possessive (Idafa)', desc: 'Noun in مجرور completing a construct phrase (idafa)' },
+  gen: { ar: 'مجرور', en: 'Prepositional Object', desc: 'Noun governed in مجرور by a preposition' },
   adj: { ar: 'صفة', en: 'Adjective (Naʿt)', desc: 'Attributive adjective agreeing with modified noun' },
   conj: { ar: 'معطوف', en: 'Conjunction', desc: 'Coordinated element linked by a conjunction' },
-  link: { ar: 'متعلق', en: 'Prepositional Link', desc: 'Prepositional phrase (jar wa majrur) attached to verb/noun' },
-  pred: { ar: 'خبر', en: 'Predicate', desc: 'Predicate completing a nominal sentence (khabar)' },
+  link: { ar: 'متعلق', en: 'Prepositional Link', desc: 'Prepositional phrase (جار ومجرور) attached to verb/noun' },
+  pred: { ar: 'خبر', en: 'Predicate', desc: 'Predicate completing a noun-headed sentence (خبر مرفوع)' },
   app: { ar: 'بدل', en: 'Apposition (Badal)', desc: 'Appositive clarifying or substituting an antecedent' },
   sub: { ar: 'صلة', en: 'Subordinate / Relative', desc: 'Clause completing a relative pronoun or subordinator' },
-  pass: { ar: 'نائب فاعل', en: 'Passive Subject', desc: 'Deputy subject of a passive verb' },
+  pass: { ar: 'نائب فاعل', en: 'Passive Subject', desc: 'Deputy subject of a passive verb (مرفوع)' },
   subjx: { ar: 'اسم', en: 'Special Subject', desc: 'Subject of inna/kana or sister particle' },
   predx: { ar: 'خبر', en: 'Special Predicate', desc: 'Predicate of inna/kana or sister particle' },
-  circ: { ar: 'حال', en: 'Circumstantial (Hal)', desc: 'Accusative state/manner modifier' },
-  state: { ar: 'حال', en: 'Circumstantial (Hal)', desc: 'Accusative state/manner modifier' },
+  circ: { ar: 'حال', en: 'Circumstantial (Hal)', desc: 'State/manner modifier in منصوب' },
+  state: { ar: 'حال', en: 'Circumstantial (Hal)', desc: 'State/manner modifier in منصوب' },
   voc: { ar: 'منادى', en: 'Vocative', desc: 'Addressed noun after a vocative particle' },
   exp: { ar: 'مستثنى', en: 'Exceptive', desc: 'Exception governed by illa or similar' },
-  cog: { ar: 'مفعول مطلق', en: 'Cognate Accusative', desc: 'Verbal noun emphasizing or specifying the verb' },
-  spec: { ar: 'تمييز', en: 'Specification (Tamyiz)', desc: 'Accusative noun clarifying ambiguity' },
-  prp: { ar: 'مفعول لأجله', en: 'Purpose / Reason', desc: 'Accusative noun stating motive/purpose' },
+  cog: { ar: 'مفعول مطلق', en: 'Cognate Adverbial', desc: 'Verbal noun in منصوب emphasizing or specifying the verb' },
+  spec: { ar: 'تمييز', en: 'Specification (Tamyiz)', desc: 'Noun in منصوب clarifying ambiguity' },
+  prp: { ar: 'مفعول لأجله', en: 'Purpose / Reason', desc: 'Noun in منصوب stating motive/purpose' },
   fut: { ar: 'استقبال', en: 'Future Marker', desc: 'Future prefix attached to imperfect verb' },
   intg: { ar: 'استفهام', en: 'Interrogative', desc: 'Interrogative particle marking a question' },
   emph: { ar: 'توكيد', en: 'Emphasis', desc: 'Emphatic particle or corroborative element' },
   neg: { ar: 'نفي', en: 'Negation', desc: 'Negation particle governing verb or noun' },
-  pro: { ar: 'نهي', en: 'Prohibition', desc: 'Prohibitive particle governing jussive verb' },
+  pro: { ar: 'نهي', en: 'Prohibition', desc: 'Prohibitive particle governing verb in مجزوم' },
   cpnd: { ar: 'مركب', en: 'Compound', desc: 'Compound lexical structure' },
   cond: { ar: 'شرط', en: 'Condition', desc: 'Protasis (condition) clause of a conditional sentence' },
   rslt: { ar: 'جواب شرط', en: 'Conditional Result', desc: 'Apodosis (result) clause of a conditional sentence' },
   imrs: { ar: 'جواب أمر', en: 'Imperative Result', desc: 'Result clause following an imperative' },
-  impv: { ar: 'أمر', en: 'Imperative Marker', desc: 'Lam of command governing a jussive verb' },
+  impv: { ar: 'أمر', en: 'Imperative Marker', desc: 'Lam of command governing a verb in مجزوم' },
   cert: { ar: 'تحقيق', en: 'Certainty', desc: 'Particle of certainty (qad + perfect)' },
   ans: { ar: 'جواب', en: 'Answer', desc: 'Response/answer clause' },
   res: { ar: 'حصر', en: 'Restriction', desc: 'Restrictive relation (only/except)' },
@@ -215,7 +215,7 @@ export const RELATION_INFO: Record<string, { ar: string; en: string; desc: strin
 
 export const PHRASE_INFO: Record<string, { en: string; ar: string }> = {
   S: { en: 'Sentence', ar: 'جملة' },
-  NS: { en: 'Nominal Sentence', ar: 'جملة اسمية' },
+  NS: { en: 'جملة اسمية', ar: 'جملة اسمية' },
   VS: { en: 'Verbal Sentence', ar: 'جملة فعلية' },
   CS: { en: 'Conditional Sentence', ar: 'جملة شرطية' },
   PP: { en: 'Prepositional Phrase', ar: 'شبه جملة' },
@@ -243,6 +243,7 @@ interface QuranLinguisticsStore {
   rawEqtbByAyah: Map<string, number[]>;
   eqtbHeaderIdx: Record<string, number>;
   irabByAyah: Map<string, IrabEntry[]>;
+  wbwGlossByWord: Map<string, { phonetic: string; trans: string }>;
   ayahLruCache: Map<string, CachedAyahPayload>;
   goldSurahs: Set<number>;
   goldAyahCount: number;
@@ -261,6 +262,7 @@ const store: QuranLinguisticsStore = {
   rawEqtbByAyah: new Map(),
   eqtbHeaderIdx: {},
   irabByAyah: new Map(),
+  wbwGlossByWord: new Map(),
   ayahLruCache: new Map(),
   goldSurahs: new Set(),
   goldAyahCount: 0,
@@ -425,12 +427,10 @@ function parseMorphFeatures(tag: string, raw: string): {
       pos = 'ACC';
     } else if (p === 'NOM' || p === 'ACC' || p === 'GEN') {
       caseState = p;
-      grammarTags.push(
-        p === 'NOM' ? 'Nominative (مرفوع)' : p === 'ACC' ? 'Accusative (منصوب)' : 'Genitive (مجرور)'
-      );
+      grammarTags.push(p === 'NOM' ? 'مرفوع' : p === 'ACC' ? 'منصوب' : 'مجرور');
     } else if (p === 'IND' || p === 'SUBJ' || p === 'JUS') {
       mood = p;
-      grammarTags.push(p === 'IND' ? 'Indicative' : p === 'SUBJ' ? 'Subjunctive' : 'Jussive');
+      grammarTags.push(p === 'IND' ? 'مرفوع' : p === 'SUBJ' ? 'منصوب' : 'مجزوم');
     } else if (p === 'PASS') {
       voice = 'PASS';
       grammarTags.push('Passive (مبني للمجهول)');
@@ -510,38 +510,41 @@ function parseMorphFeatures(tag: string, raw: string): {
   if (pos === 'V') {
     const bits: string[] = [];
     if (pgnParts.length) bits.push(pgnParts.join(' '));
-    if (verbForm && Number(verbForm) > 1) bits.push(`(form ${formRoman[verbForm] || verbForm})`);
+    if (verbForm && Number(verbForm) > 1) bits.push(`(Form ${formRoman[verbForm] || verbForm})`);
     if (voice === 'PASS') bits.push('passive');
-    if (aspect === 'PERF') bits.push('perfect');
-    else if (aspect === 'IMPF') bits.push('imperfect');
-    else if (aspect === 'IMPV') bits.push('imperative');
-    bits.push('verb');
+    if (aspect === 'PERF') bits.push('perfect verb');
+    else if (aspect === 'IMPF') bits.push('imperfect verb');
+    else if (aspect === 'IMPV') bits.push('imperative verb');
+    else bits.push('verb');
+    if (mood === 'JUS') bits.push('· مجزوم');
+    else if (mood === 'SUBJ') bits.push('· منصوب');
+    else if (mood === 'IND') bits.push('· مرفوع');
     englishDescription = bits.join(' ');
   } else if (pos === 'N' || pos === 'PN' || pos === 'ADJ') {
     const bits: string[] = [];
-    if (caseState === 'NOM') bits.push('nominative');
-    else if (caseState === 'ACC') bits.push('accusative');
-    else if (caseState === 'GEN') bits.push('genitive');
-    if (definiteness === 'INDEF') bits.push('indefinite');
+    if (derivation === 'ACT_PCPL') bits.push('Active Participle (اسم فاعل)');
+    else if (derivation === 'PASS_PCPL') bits.push('Passive Participle (اسم مفعول)');
+    else if (derivation === 'VN') bits.push('Verbal Noun (مصدر)');
+    else if (pos === 'PN') bits.push('Proper Noun (اسم علم)');
+    else if (pos === 'ADJ') bits.push('Adjective (صفة)');
+    else bits.push('Noun (اسم)');
+    if (caseState === 'NOM') bits.push('· مرفوع');
+    else if (caseState === 'ACC') bits.push('· منصوب');
+    else if (caseState === 'GEN') bits.push('· مجرور');
+    if (definiteness === 'INDEF') bits.push('· indefinite');
     if (gender === 'M') bits.push('masculine');
     else if (gender === 'F') bits.push('feminine');
     if (number === 'S') bits.push('singular');
     else if (number === 'D') bits.push('dual');
     else if (number === 'P') bits.push('plural');
-    if (verbForm && Number(verbForm) > 1) bits.push(`(form ${formRoman[verbForm] || verbForm})`);
+    if (verbForm && Number(verbForm) > 1) bits.push(`(Form ${formRoman[verbForm] || verbForm})`);
     if (voice === 'PASS' && !derivation) bits.push('passive');
-    if (derivation === 'ACT_PCPL') bits.push('active participle');
-    else if (derivation === 'PASS_PCPL') bits.push('passive participle');
-    else if (derivation === 'VN') bits.push('verbal noun');
-    else if (pos === 'PN') bits.push('proper noun');
-    else if (pos === 'ADJ') bits.push('adjective');
-    else bits.push('noun');
     englishDescription = bits.join(' ');
   } else if (pos === 'LOC' || pos === 'T') {
-    const bits: string[] = [];
-    if (caseState === 'ACC') bits.push('accusative');
-    else if (caseState === 'GEN') bits.push('genitive');
-    bits.push(pos === 'LOC' ? 'location adverb' : 'time adverb');
+    const bits: string[] = [pos === 'LOC' ? 'Location Adverb (ظرف مكان)' : 'Time Adverb (ظرف زمان)'];
+    if (caseState === 'ACC') bits.push('· منصوب');
+    else if (caseState === 'GEN') bits.push('· مجرور');
+    else if (caseState === 'NOM') bits.push('· مرفوع');
     englishDescription = bits.join(' ');
   } else if (pos === 'PRON') {
     const bits = [...pgnParts];
@@ -552,7 +555,7 @@ function parseMorphFeatures(tag: string, raw: string): {
     bits.push(pos === 'REL' ? 'relative pronoun' : 'demonstrative pronoun');
     englishDescription = bits.join(' ');
   } else {
-    const basePosLabel = POS_INFO[pos]?.en?.toLowerCase() || pos.toLowerCase();
+    const basePosLabel = POS_INFO[pos]?.en || pos;
     englishDescription = basePosLabel;
   }
 
@@ -1346,7 +1349,18 @@ async function indexEqtbStream(csvPath: string): Promise<void> {
   let iCh = 0;
   let iVr = 0;
   let iLoc = 0;
+  let iPh = -1;
+  let iTr = -1;
   let iHeadRel = 0;
+
+  const cleanCsvGloss = (raw: string | undefined): string => {
+    if (!raw || raw === '_') return '';
+    let s = raw.trim();
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+      s = s.slice(1, -1).replace(/""/g, '"').trim();
+    }
+    return s.replace(/^"+|"+$/g, '').trim();
+  };
 
   const sentences = new Map<string, { lines: string[]; ayahKeys: Set<string> }>();
 
@@ -1367,6 +1381,8 @@ async function indexEqtbStream(csvPath: string): Promise<void> {
       iCh = store.eqtbHeaderIdx.chapter_id;
       iVr = store.eqtbHeaderIdx.verse_id;
       iLoc = store.eqtbHeaderIdx.location;
+      iPh = store.eqtbHeaderIdx.phonetic;
+      iTr = store.eqtbHeaderIdx.trans;
       iHeadRel = store.eqtbHeaderIdx.head_rel;
       continue;
     }
@@ -1374,6 +1390,30 @@ async function indexEqtbStream(csvPath: string): Promise<void> {
     if (!line) continue;
     const c = line.split('\t');
     if (c.length <= iHeadRel) continue;
+
+    // Index full-Quran WBW phonetic + trans glosses for ALL 114 Surahs
+    const locVal = c[iLoc];
+    if (locVal && locVal !== '_') {
+      const cleanLoc = locVal.replace(/[()]/g, '');
+      const parts = cleanLoc.split(':');
+      if (parts.length >= 3) {
+        const wordKey = `${Number(parts[0])}:${Number(parts[1])}:${Number(parts[2])}`;
+        const ph = cleanCsvGloss(iPh >= 0 ? c[iPh] : '');
+        const tr = cleanCsvGloss(iTr >= 0 ? c[iTr] : '');
+        if (tr || ph) {
+          const prevGloss = store.wbwGlossByWord.get(wordKey);
+          if (!prevGloss) {
+            store.wbwGlossByWord.set(wordKey, { phonetic: ph, trans: tr });
+          } else {
+            if (!prevGloss.phonetic && ph) prevGloss.phonetic = ph;
+            if (tr && !prevGloss.trans) prevGloss.trans = tr;
+            else if (tr && prevGloss.trans && !prevGloss.trans.includes(tr)) {
+              prevGloss.trans = `${prevGloss.trans} ${tr}`.trim();
+            }
+          }
+        }
+      }
+    }
 
     const chapterId = Number(c[iCh]);
     const verseId = Number(c[iVr]);
@@ -1390,7 +1430,6 @@ async function indexEqtbStream(csvPath: string): Promise<void> {
     }
     bucket.lines.push(line);
 
-    const locVal = c[iLoc];
     if (locVal && locVal !== '_') {
       const cleanLoc = locVal.replace(/[()]/g, '');
       const parts = cleanLoc.split(':');
@@ -1608,6 +1647,7 @@ export interface WordRootOccurrence {
   wordIndex: number;
   transliteration?: string;
   translation: string;
+  morphLabel?: string;
   beforeArabic: string;
   targetArabic: string;
   afterArabic: string;
@@ -1617,6 +1657,11 @@ export interface WordRootSection {
   heading: string;
   formLabel: string;
   meaning?: string;
+  pastFormAr?: string;
+  presentFormAr?: string;
+  singularAr?: string;
+  pluralAr?: string;
+  meaningVariants?: string[];
   occurrences: WordRootOccurrence[];
 }
 
@@ -1644,17 +1689,200 @@ export interface WordRootConcordancePayload {
   lemmaArabic?: string | null;
   posLabel?: string;
   posArabic?: string;
+  isParticle?: boolean;
   verbForm?: string | null;
   grammarSummaryEn?: string;
   grammarSummaryAr?: string;
   segments?: WordRootSegmentSummary[];
   particleMeaningAr?: string;
   particleMeaningEn?: string;
+  rootCoreMeaning?: string;
+  wbwTranslation?: string;
+  transliteration?: string;
   summary: string;
   derivedForms: string[];
   totalOccurrences: number;
   sections: WordRootSection[];
   source: 'corpus-dictionary' | 'local-morphology' | 'no-root';
+}
+
+function normalizeIrabTerms(input: string): string {
+  if (!input) return input;
+  return input
+    .replace(/\bnominative\b/gi, 'مرفوع')
+    .replace(/\baccusative\b/gi, 'منصوب')
+    .replace(/\bgenitive\b/gi, 'مجرور')
+    .replace(/\bjussive\b/gi, 'مجزوم')
+    .replace(/\bsubjunctive\b/gi, 'منصوب')
+    .replace(/\bindicative\b/gi, 'مرفوع')
+    .replace(/\bnominal sentence\b/gi, 'جملة اسمية')
+    .replace(/\bnominal\b/gi, 'اسمي');
+}
+
+function normalizeRootChars(s: string): string {
+  return s
+    .replace(/[\s\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآءؤئٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه');
+}
+
+function verifyQacSummaryMatchesRoot(summaryText: string, expectedRootArabic: string): boolean {
+  if (!expectedRootArabic) return true;
+  const expectedNorm = normalizeRootChars(expectedRootArabic);
+  if (!expectedNorm) return true;
+
+  // Reject proper-noun fallback pages (like "The proper noun ādam (آدَم)") when we queried a root
+  const parenMatches = summaryText.match(/\(([\u0600-\u06FF\s\u064B-\u065F\u0670]+)\)/g) || [];
+  for (const pm of parenMatches) {
+    const inside = normalizeRootChars(pm.slice(1, -1));
+    if (inside === expectedNorm) return true;
+  }
+  return false;
+}
+
+function cleanGlossDisplay(raw: string): string {
+  return raw
+    .replace(/^"+|"+$/g, '')
+    .replace(/[\s,;:.]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function lookupWordWbwGloss(
+  surah: number,
+  ayah: number,
+  wordIndex: number
+): { phonetic: string; trans: string } | undefined {
+  return store.wbwGlossByWord.get(`${surah}:${ayah}:${wordIndex}`);
+}
+
+export async function getAyahUthmaniFallback(surah: number, ayah: number): Promise<string> {
+  await ensureQuranLinguisticsLoaded();
+  const words = parseAyahMorphologyOnDemand(`${surah}:${ayah}`);
+  return words.map((w) => w.arabicFull).join(' ');
+}
+
+function toThirdPersonImpf(rawStem: string): string {
+  const s = rawStem.trim();
+  if (!s) return s;
+  const firstBare = stripArabicDiacritics(s[0]);
+  if (firstBare === 'ي') return s;
+  if (firstBare === 'ن' || firstBare === 'ت' || firstBare === 'ا' || firstBare === 'أ') {
+    const hasPrefixVowel = /[\u064E-\u0650]/.test(s[1] || '');
+    return `ي${hasPrefixVowel ? s.slice(1) : s.slice(1)}`;
+  }
+  return s;
+}
+
+function normalizeVerbPastLemma(lemma: string, verbForm?: string): string {
+  const l = lemma.trim();
+  if (!l) return l;
+  // QAC/mustafa0x sometimes writes Form X hollow lemmas in imperfect form like اسْتَعِينُ
+  const bare = stripArabicDiacritics(l);
+  if (verbForm === '10' && /^است.ي.$/.test(bare)) {
+    const c1 = bare[3];
+    const c3 = bare[5];
+    return `اِسْتَ${c1}َا${c3}َ`;
+  }
+  if (verbForm === '4' && /^أ.ي.$/.test(bare)) {
+    const c1 = bare[1];
+    const c3 = bare[3];
+    return `أَ${c1}َا${c3}َ`;
+  }
+  return l;
+}
+
+function extractTopMeaningVariants(occurrences: WordRootOccurrence[], maxItems = 4): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const occ of occurrences) {
+    const cleaned = cleanGlossDisplay(occ.translation || '')
+      .replace(/^\((?:and|then|so|for|in|of|to|the|with|by)\)\s+/i, '')
+      .trim();
+    if (!cleaned || cleaned.length < 2) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseMorphLookupMap(ayahKey: string): Map<number, WordMorphology> {
+  const words = parseAyahMorphologyOnDemand(ayahKey);
+  const m = new Map<number, WordMorphology>();
+  for (const w of words) m.set(w.wordIndex, w);
+  return m;
+}
+
+function enrichVerbAndNounMetadataForSections(sections: WordRootSection[]): void {
+  const ayahMorphCache = new Map<string, Map<number, WordMorphology>>();
+  const getWordMorph = (s: number, a: number, wi: number): WordMorphology | undefined => {
+    const ak = `${s}:${a}`;
+    let map = ayahMorphCache.get(ak);
+    if (!map) {
+      map = parseMorphLookupMap(ak);
+      ayahMorphCache.set(ak, map);
+    }
+    return map.get(wi);
+  };
+
+  for (const sec of sections) {
+    let pastFormAr: string | undefined;
+    let presentFormAr: string | undefined;
+    let singularAr: string | undefined;
+    let pluralAr: string | undefined;
+    let firstVerbLemma: string | undefined;
+    let firstVerbForm: string | undefined;
+
+    for (const occ of sec.occurrences) {
+      const wm = getWordMorph(occ.surah, occ.ayah, occ.wordIndex);
+      const stem = wm?.segments.find((s) => s.role === 'STEM') || wm?.segments[0];
+      if (!occ.morphLabel && stem?.englishDescription) {
+        occ.morphLabel = normalizeIrabTerms(stem.englishDescription);
+      }
+
+      if (stem?.pos === 'V') {
+        if (!firstVerbLemma && stem.lemma) firstVerbLemma = stem.lemma;
+        if (!firstVerbForm && stem.verbForm) firstVerbForm = stem.verbForm;
+        if (stem.aspect === 'PERF' && !pastFormAr) {
+          if (stem.person === '3' && stem.gender === 'M' && stem.number === 'S') {
+            pastFormAr = stem.arabic;
+          }
+        } else if (stem.aspect === 'IMPF') {
+          if (stem.person === '3' && stem.gender === 'M' && stem.number === 'S') {
+            presentFormAr = stem.arabic;
+          } else if (!presentFormAr && stem.arabic && !['P', 'D'].includes(stem.number || '')) {
+            presentFormAr = toThirdPersonImpf(stem.arabic);
+          } else if (!presentFormAr && stem.arabic && stem.person === '1' && stem.number === 'P') {
+            presentFormAr = toThirdPersonImpf(stem.arabic);
+          }
+        }
+      } else if (stem && ['N', 'PN', 'ADJ'].includes(stem.pos)) {
+        if (!singularAr && (stem.number === 'S' || stem.lemma)) {
+          singularAr = stem.number === 'S' && !wm?.segments.some((x) => x.pos === 'DET')
+            ? stem.arabic
+            : stem.lemma || stem.arabic;
+        }
+        if (!pluralAr && stem.number === 'P') {
+          pluralAr = stem.arabic;
+        }
+      }
+    }
+
+    if (firstVerbLemma && !pastFormAr) {
+      pastFormAr = normalizeVerbPastLemma(firstVerbLemma, firstVerbForm);
+    }
+    if (pastFormAr && !sec.pastFormAr) sec.pastFormAr = pastFormAr;
+    if (presentFormAr && !sec.presentFormAr) sec.presentFormAr = presentFormAr;
+    if (singularAr && !sec.singularAr) sec.singularAr = singularAr;
+    if (pluralAr && !sec.pluralAr && pluralAr !== singularAr) sec.pluralAr = pluralAr;
+    if (!sec.meaningVariants || sec.meaningVariants.length === 0) {
+      sec.meaningVariants = extractTopMeaningVariants(sec.occurrences, 5);
+    }
+  }
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -1686,7 +1914,11 @@ function parseSectionHeadingParts(heading: string): { formLabel: string; meaning
   return { formLabel: heading.trim() };
 }
 
-function parseQacDictionaryHtml(html: string): {
+function parseQacDictionaryHtml(
+  html: string,
+  expectedRootArabic: string
+): {
+  rootArabic: string;
   summary: string;
   derivedForms: string[];
   sections: WordRootSection[];
@@ -1696,6 +1928,10 @@ function parseQacDictionaryHtml(html: string): {
   if (!dsmMatch) return null;
 
   const summary = stripTags(dsmMatch[1]);
+  if (!verifyQacSummaryMatchesRoot(summary, expectedRootArabic)) {
+    return null;
+  }
+
   const derivedForms: string[] = [];
   const alsoMatch = html.match(/<ul class="also">([\s\S]*?)<\/ul>/i);
   if (alsoMatch) {
@@ -1703,7 +1939,7 @@ function parseQacDictionaryHtml(html: string): {
     let liMatch: RegExpExecArray | null;
     while ((liMatch = liRegex.exec(alsoMatch[1])) !== null) {
       const txt = stripTags(liMatch[1]);
-      if (txt) derivedForms.push(txt);
+      if (txt) derivedForms.push(normalizeIrabTerms(txt));
     }
   }
 
@@ -1718,7 +1954,7 @@ function parseQacDictionaryHtml(html: string): {
       const { formLabel, meaning } = parseSectionHeadingParts(heading);
       currentSection = {
         heading,
-        formLabel,
+        formLabel: normalizeIrabTerms(formLabel),
         meaning,
         occurrences: [],
       };
@@ -1747,8 +1983,10 @@ function parseQacDictionaryHtml(html: string): {
         const ayah = Number(locMatch[2]);
         const wordIndex = Number(locMatch[3]);
         const translitMatch = c1.match(/<i class="ab">([\s\S]*?)<\/i>/i);
-        const transliteration = translitMatch ? stripTags(translitMatch[1]) : undefined;
-        const translation = stripTags(c2);
+        const rawGloss = stripTags(c2);
+        const localWbw = lookupWordWbwGloss(surah, ayah, wordIndex);
+        const transliteration = (translitMatch ? stripTags(translitMatch[1]) : undefined) || localWbw?.phonetic;
+        const translation = normalizeIrabTerms(localWbw?.trans || rawGloss || '');
 
         const targetMatch = c3.match(/<span class="auu">([\s\S]*?)<\/span>/i);
         let beforeArabic = '';
@@ -1768,7 +2006,7 @@ function parseQacDictionaryHtml(html: string): {
           ayah,
           wordIndex,
           transliteration,
-          translation,
+          translation: translation || rawGloss,
           beforeArabic,
           targetArabic,
           afterArabic,
@@ -1780,11 +2018,11 @@ function parseQacDictionaryHtml(html: string): {
   const totalOccurrences = sections.reduce((sum, sec) => sum + sec.occurrences.length, 0);
   if (sections.length === 0) return null;
 
-  return { summary, derivedForms, sections, totalOccurrences };
+  return { rootArabic: expectedRootArabic, summary, derivedForms, sections, totalOccurrences };
 }
 
-async function fetchCachedQacDictionary(bwRoot: string) {
-  if (!bwRoot) return null;
+async function fetchCachedQacDictionary(bwRoot: string, expectedRootArabic: string) {
+  if (!bwRoot || !expectedRootArabic) return null;
   const rootDictDir = path.join(getCacheDir(), 'root-dict');
   if (!fs.existsSync(rootDictDir)) {
     fs.mkdirSync(rootDictDir, { recursive: true });
@@ -1793,12 +2031,22 @@ async function fetchCachedQacDictionary(bwRoot: string) {
   const cacheFile = path.join(rootDictDir, `${safeName}.json`);
   if (fs.existsSync(cacheFile)) {
     try {
-      return JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as {
+      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf-8')) as {
+        rootArabic?: string;
         summary: string;
         derivedForms: string[];
         sections: WordRootSection[];
         totalOccurrences: number;
       };
+      if (verifyQacSummaryMatchesRoot(parsed.summary || '', expectedRootArabic)) {
+        enrichVerbAndNounMetadataForSections(parsed.sections);
+        return parsed;
+      }
+      try {
+        fs.unlinkSync(cacheFile);
+      } catch {
+        // ignore delete failure
+      }
     } catch {
       // re-fetch if corrupted
     }
@@ -1811,8 +2059,9 @@ async function fetchCachedQacDictionary(bwRoot: string) {
     );
     if (!res.ok) return null;
     const html = await res.text();
-    const parsed = parseQacDictionaryHtml(html);
+    const parsed = parseQacDictionaryHtml(html, expectedRootArabic);
     if (!parsed) return null;
+    enrichVerbAndNounMetadataForSections(parsed.sections);
     try {
       fs.writeFileSync(cacheFile, JSON.stringify(parsed), 'utf-8');
     } catch {
@@ -1824,8 +2073,27 @@ async function fetchCachedQacDictionary(bwRoot: string) {
   }
 }
 
+function buildRootCoreMeaning(rootArabic: string, sections: WordRootSection[]): string | undefined {
+  const snippets: string[] = [];
+  for (const sec of sections.slice(0, 6)) {
+    const m = sec.meaning || sec.meaningVariants?.slice(0, 3).join(', ');
+    if (m) {
+      const formPart = sec.pastFormAr
+        ? `${sec.pastFormAr}${sec.presentFormAr ? ` / ${sec.presentFormAr}` : ''}`
+        : sec.singularAr
+        ? `${sec.singularAr}${sec.pluralAr ? ` / ${sec.pluralAr}` : ''}`
+        : sec.formLabel;
+      snippets.push(`${formPart}: ${m}`);
+    }
+  }
+  if (snippets.length === 0) return undefined;
+  const spaced = rootArabic.split('').join(' ');
+  return `Root (${spaced}) — Contextual meanings across Quranic forms: ${snippets.join(' · ')}`;
+}
+
 function buildLocalRootConcordance(rootArabic: string): {
   summary: string;
+  rootCoreMeaning?: string;
   derivedForms: string[];
   sections: WordRootSection[];
   totalOccurrences: number;
@@ -1852,7 +2120,25 @@ function buildLocalRootConcordance(rootArabic: string): {
       seenWords.add(w.location);
 
       const stem = w.segments.find((s) => s.role === 'STEM') || w.segments[0];
-      const formTag = stem?.verbForm ? `${w.primaryPosLabel} (Form ${stem.verbForm})` : w.primaryPosLabel;
+      let formTag = w.primaryPosLabel;
+      if (stem?.pos === 'V') {
+        const roman: Record<string, string> = {
+          '1': 'I', '2': 'II', '3': 'III', '4': 'IV', '5': 'V',
+          '6': 'VI', '7': 'VII', '8': 'VIII', '9': 'IX', '10': 'X',
+        };
+        const vf = stem.verbForm || '1';
+        formTag = `Form ${roman[vf] || vf} Verb (${stem.lemma || 'فعل'})`;
+      } else if (stem?.derivation === 'ACT_PCPL') {
+        formTag = 'Active Participle (اسم فاعل)';
+      } else if (stem?.derivation === 'PASS_PCPL') {
+        formTag = 'Passive Participle (اسم مفعول)';
+      } else if (stem?.derivation === 'VN') {
+        formTag = 'Verbal Noun (مصدر)';
+      } else if (stem?.posArabic) {
+        formTag = `${w.primaryPosLabel} (${stem.posArabic})`;
+      }
+
+      const wbw = lookupWordWbwGloss(w.surah, w.ayah, w.wordIndex);
       const beforeWords = words.slice(Math.max(0, idx - 3), idx).map((x) => x.arabicFull).join(' ');
       const afterWords = words.slice(idx + 1, idx + 4).map((x) => x.arabicFull).join(' ');
 
@@ -1861,7 +2147,9 @@ function buildLocalRootConcordance(rootArabic: string): {
         surah: w.surah,
         ayah: w.ayah,
         wordIndex: w.wordIndex,
-        translation: stem?.englishDescription || w.primaryPosLabel,
+        transliteration: wbw?.phonetic,
+        translation: wbw?.trans || normalizeIrabTerms(stem?.englishDescription || w.primaryPosLabel),
+        morphLabel: normalizeIrabTerms(stem?.englishDescription || w.primaryPosLabel),
         beforeArabic: beforeWords,
         targetArabic: w.arabicFull,
         afterArabic: afterWords,
@@ -1884,10 +2172,13 @@ function buildLocalRootConcordance(rootArabic: string): {
     derivedForms.push(`${occurrences.length}× as ${formLabel}`);
   }
 
+  enrichVerbAndNounMetadataForSections(sections);
+  const rootCoreMeaning = buildRootCoreMeaning(rootArabic, sections);
   const totalOccurrences = seenWords.size;
   const rootSpaced = rootArabic.split('').join(' ');
   return {
-    summary: `The root (${rootSpaced}) appears ${totalOccurrences} times across the Quran in ${sections.length} morphological form(s).`,
+    summary: `The root (${rootSpaced}) appears ${totalOccurrences.toLocaleString()} times across the Quran in ${sections.length} morphological form(s).`,
+    rootCoreMeaning,
     derivedForms,
     sections,
     totalOccurrences,
@@ -1915,6 +2206,7 @@ const PRON_DEM_REL_LEXICON: Record<string, { ar: string; en: string }> = {
 
 function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | undefined): {
   summary: string;
+  isParticle: boolean;
   particleMeaningAr?: string;
   particleMeaningEn?: string;
   derivedForms: string[];
@@ -1924,6 +2216,7 @@ function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | unde
   if (!clickedWord || clickedWord.segments.length === 0) {
     return {
       summary: 'No occurrences found in local morphology.',
+      isParticle: false,
       derivedForms: [],
       sections: [],
       totalOccurrences: 0,
@@ -1941,6 +2234,7 @@ function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | unde
 
   const targetLemma = (coreSeg?.lemma || clickedWord.lemma || '').trim();
   const targetPos = coreSeg?.pos || clickedWord.primaryPos;
+  const targetIsParticle = isParticlePos(targetPos);
   const lex = lookupParticleLexicon(targetPos, targetLemma);
   const pronLex = PRON_DEM_REL_LEXICON[targetPos];
 
@@ -2009,6 +2303,7 @@ function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | unde
       bucket.totalCount++;
 
       if (bucket.occurrences.length < MAX_OCC_PER_SECTION) {
+        const wbw = lookupWordWbwGloss(w.surah, w.ayah, w.wordIndex);
         const beforeWords = words.slice(Math.max(0, idx - 3), idx).map((x) => x.arabicFull).join(' ');
         const afterWords = words.slice(idx + 1, idx + 4).map((x) => x.arabicFull).join(' ');
         bucket.occurrences.push({
@@ -2016,7 +2311,9 @@ function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | unde
           surah: w.surah,
           ayah: w.ayah,
           wordIndex: w.wordIndex,
-          translation: roleLex.meaningEn || matchingSeg.englishDescription || matchingSeg.posLabel,
+          transliteration: wbw?.phonetic,
+          translation: wbw?.trans || roleLex.meaningEn || normalizeIrabTerms(matchingSeg.englishDescription || matchingSeg.posLabel),
+          morphLabel: normalizeIrabTerms(matchingSeg.englishDescription || matchingSeg.posLabel),
           beforeArabic: beforeWords,
           targetArabic: w.arabicFull,
           afterArabic: afterWords,
@@ -2032,14 +2329,16 @@ function buildLocalLemmaOrParticleConcordance(clickedWord: WordMorphology | unde
     meaning: b.meaning,
     occurrences: b.occurrences,
   }));
-  const derivedForms = sortedBuckets.map((b) => `${b.totalCount.toLocaleString()}× · ${b.formLabel}`);
+  enrichVerbAndNounMetadataForSections(sections);
 
+  const derivedForms = sortedBuckets.map((b) => `${b.totalCount.toLocaleString()}× · ${b.formLabel}`);
   const particleMeaningAr = pronLex ? pronLex.ar : lex.meaningAr;
   const particleMeaningEn = pronLex ? pronLex.en : lex.meaningEn;
   const displayToken = targetLemma || coreSeg?.arabic || clickedWord.arabicFull;
 
   return {
-    summary: `«${displayToken}» appears ${grandTotal.toLocaleString()} times across the Quran (${sortedBuckets.length} grammatical usage${sortedBuckets.length === 1 ? '' : 's'}). General meaning: ${particleMeaningEn}`,
+    summary: `«${displayToken}» appears ${grandTotal.toLocaleString()} times across the Quran (${sortedBuckets.length} grammatical usage${sortedBuckets.length === 1 ? '' : 's'}). Meaning: ${particleMeaningEn}`,
+    isParticle: targetIsParticle,
     particleMeaningAr,
     particleMeaningEn,
     derivedForms,
@@ -2071,7 +2370,7 @@ export async function getWordRootConcordance(
     posLabel: s.posLabel,
     posArabic: s.posArabic,
     role: s.role,
-    englishDescription: s.englishDescription || s.posLabel,
+    englishDescription: normalizeIrabTerms(s.englishDescription || s.posLabel),
     root: s.root,
     lemma: s.lemma,
     verbForm: s.verbForm,
@@ -2082,7 +2381,7 @@ export async function getWordRootConcordance(
     segmentsSummary
       .map((s) => s.englishDescription)
       .filter(Boolean)
-      .join(' + ') || stemSeg?.englishDescription;
+      .join(' + ') || normalizeIrabTerms(stemSeg?.englishDescription || '');
 
   const formRomanMap: Record<string, string> = {
     '1': 'I', '2': 'II', '3': 'III', '4': 'IV', '5': 'V', '6': 'VI',
@@ -2093,6 +2392,7 @@ export async function getWordRootConcordance(
 
   const rootArabic = (rootOverride?.trim() || clickedWord?.root || null) as string | null;
   const bwRoot = rootArabic ? arabicRootToBuckwalter(rootArabic) : null;
+  const localWbw = store.wbwGlossByWord.get(`${surah}:${ayah}:${wordIndex}`);
 
   if (!rootArabic) {
     const particleConcordance = buildLocalLemmaOrParticleConcordance(clickedWord);
@@ -2107,12 +2407,15 @@ export async function getWordRootConcordance(
       lemmaArabic: stemSeg?.lemma || clickedWord?.lemma || null,
       posLabel: stemSeg?.posLabel || clickedWord?.primaryPosLabel,
       posArabic: stemSeg?.posArabic,
+      isParticle: particleConcordance.isParticle,
       verbForm,
       grammarSummaryEn: fullGrammarEn,
       grammarSummaryAr: clickedWord?.corpusArabicLine,
       segments: segmentsSummary,
       particleMeaningAr: particleConcordance.particleMeaningAr,
       particleMeaningEn: particleConcordance.particleMeaningEn,
+      wbwTranslation: localWbw?.trans || '',
+      transliteration: localWbw?.phonetic || '',
       summary: particleConcordance.summary,
       derivedForms: particleConcordance.derivedForms,
       totalOccurrences: particleConcordance.totalOccurrences,
@@ -2121,8 +2424,9 @@ export async function getWordRootConcordance(
     };
   }
 
-  const qacData = bwRoot ? await fetchCachedQacDictionary(bwRoot) : null;
+  const qacData = bwRoot ? await fetchCachedQacDictionary(bwRoot, rootArabic) : null;
   if (qacData) {
+    const rootCoreMeaning = buildRootCoreMeaning(rootArabic, qacData.sections);
     return {
       surah,
       ayah,
@@ -2134,10 +2438,14 @@ export async function getWordRootConcordance(
       lemmaArabic: clickedWord?.lemma || stemSeg?.lemma || null,
       posLabel: clickedWord?.primaryPosLabel,
       posArabic: stemSeg?.posArabic,
+      isParticle: false,
       verbForm,
       grammarSummaryEn: fullGrammarEn,
       grammarSummaryAr: clickedWord?.corpusArabicLine,
       segments: segmentsSummary,
+      rootCoreMeaning,
+      wbwTranslation: localWbw?.trans || '',
+      transliteration: localWbw?.phonetic || '',
       summary: qacData.summary,
       derivedForms: qacData.derivedForms,
       totalOccurrences: qacData.totalOccurrences,
@@ -2158,10 +2466,14 @@ export async function getWordRootConcordance(
     lemmaArabic: clickedWord?.lemma || stemSeg?.lemma || null,
     posLabel: clickedWord?.primaryPosLabel,
     posArabic: stemSeg?.posArabic,
+    isParticle: false,
     verbForm,
     grammarSummaryEn: fullGrammarEn,
     grammarSummaryAr: clickedWord?.corpusArabicLine,
     segments: segmentsSummary,
+    rootCoreMeaning: localData.rootCoreMeaning,
+    wbwTranslation: localWbw?.trans || '',
+    transliteration: localWbw?.phonetic || '',
     summary: localData.summary,
     derivedForms: localData.derivedForms,
     totalOccurrences: localData.totalOccurrences,
@@ -2209,6 +2521,9 @@ export interface VocabVerbItem {
   rootArabic: string | null;
   verbForm: string; // '1'..'10'
   arabicSample: string;
+  pastFormAr?: string;
+  presentFormAr?: string;
+  meaningSummary?: string;
   count: number;
   voices: Array<'ACT' | 'PASS'>;
   aspects: Array<'PERF' | 'IMPF' | 'IMPV'>;
@@ -2224,6 +2539,9 @@ export interface VocabNounItem {
   lemma: string;
   rootArabic: string | null;
   arabicSample: string;
+  singularAr?: string;
+  pluralAr?: string;
+  meaningSummary?: string;
   count: number;
   sampleLocation: string;
 }
@@ -2302,6 +2620,9 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
       rootArabic: string | null;
       verbForm: string;
       arabicSample: string;
+      pastFormAr?: string;
+      presentFormAr?: string;
+      meaningSet: Set<string>;
       count: number;
       comboCounts: Record<string, number>;
       sampleLocation: string;
@@ -2309,7 +2630,10 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
   >();
   const verbFormTotals = new Map<string, { form: string; total: number; combos: Record<string, number> }>();
 
-  const nounMap = new Map<string, VocabNounItem>();
+  const nounMap = new Map<
+    string,
+    VocabNounItem & { meaningSet: Set<string> }
+  >();
   const rootMap = new Map<
     string,
     {
@@ -2333,7 +2657,10 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
       const [loc, arabic, tag, featStr] = cols;
       const parsed = parseMorphFeatures(tag, featStr);
       const locParts = loc.split(':');
-      const wordLoc = `${locParts[0]}:${locParts[1]}:${locParts[2]}`;
+      const sNum = Number(locParts[0]);
+      const aNum = Number(locParts[1]);
+      const wNum = Number(locParts[2]);
+      const wordLoc = `${sNum}:${aNum}:${wNum}`;
       const lem = (parsed.lemma || arabic).trim();
 
       const isParticle = tag === 'P' || (parsed.pos === 'INTG' && lem === 'أ');
@@ -2385,6 +2712,8 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
         rEntry.lemmaCounts.set(lem, (rEntry.lemmaCounts.get(lem) || 0) + 1);
       }
 
+      const wbwTrans = store.wbwGlossByWord.get(wordLoc)?.trans;
+
       if (tag === 'V') {
         verbOccurrences++;
         const form = parsed.verbForm || '1';
@@ -2408,11 +2737,26 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
             rootArabic: parsed.root || null,
             verbForm: form,
             arabicSample: arabic,
+            pastFormAr: normalizeVerbPastLemma(lem, form),
+            meaningSet: new Set<string>(),
             count: 0,
             comboCounts: {},
             sampleLocation: wordLoc,
           };
           verbMap.set(vKey, vItem);
+        }
+        if (aspect === 'PERF' && parsed.person === '3' && parsed.gender === 'M' && parsed.number === 'S') {
+          vItem.pastFormAr = arabic;
+        } else if (aspect === 'IMPF') {
+          if (parsed.person === '3' && parsed.gender === 'M' && parsed.number === 'S') {
+            vItem.presentFormAr = arabic;
+          } else if (!vItem.presentFormAr && (parsed.number === 'S' || (parsed.person === '1' && parsed.number === 'P'))) {
+            vItem.presentFormAr = toThirdPersonImpf(arabic);
+          }
+        }
+        if (wbwTrans && vItem.meaningSet.size < 3) {
+          const cleanM = cleanGlossDisplay(wbwTrans);
+          if (cleanM) vItem.meaningSet.add(cleanM);
         }
         vItem.count++;
         vItem.comboCounts[comboKey] = (vItem.comboCounts[comboKey] || 0) + 1;
@@ -2421,11 +2765,9 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
         const cat = classifyNounCategory(parsed);
         const catMeta = NOUN_CATEGORY_LABELS[cat];
         const nKey = `${cat}::${lem}::${parsed.root || ''}`;
-        const existingN = nounMap.get(nKey);
-        if (existingN) {
-          existingN.count++;
-        } else {
-          nounMap.set(nKey, {
+        let existingN = nounMap.get(nKey);
+        if (!existingN) {
+          existingN = {
             key: nKey,
             category: cat,
             categoryAr: catMeta.ar,
@@ -2433,10 +2775,23 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
             lemma: lem,
             rootArabic: parsed.root || null,
             arabicSample: arabic,
-            count: 1,
+            singularAr: parsed.number === 'S' ? arabic : lem,
+            meaningSet: new Set<string>(),
+            count: 0,
             sampleLocation: wordLoc,
-          });
+          };
+          nounMap.set(nKey, existingN);
         }
+        if (parsed.number === 'S') {
+          existingN.singularAr = existingN.singularAr || arabic;
+        } else if (parsed.number === 'P' && !existingN.pluralAr) {
+          existingN.pluralAr = arabic;
+        }
+        if (wbwTrans && existingN.meaningSet.size < 3) {
+          const cleanM = cleanGlossDisplay(wbwTrans);
+          if (cleanM) existingN.meaningSet.add(cleanM);
+        }
+        existingN.count++;
       }
     }
   }
@@ -2458,6 +2813,9 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
         rootArabic: v.rootArabic,
         verbForm: v.verbForm,
         arabicSample: v.arabicSample,
+        pastFormAr: v.pastFormAr,
+        presentFormAr: v.presentFormAr,
+        meaningSummary: Array.from(v.meaningSet).slice(0, 2).join(' · ') || undefined,
         count: v.count,
         voices: Array.from(voicesSet),
         aspects: Array.from(aspectsSet),
@@ -2471,7 +2829,13 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
     (a, b) => Number(a.form) - Number(b.form)
   );
 
-  const nouns = Array.from(nounMap.values()).sort((a, b) => b.count - a.count);
+  const nouns: VocabNounItem[] = Array.from(nounMap.values())
+    .map(({ meaningSet, ...n }) => ({
+      ...n,
+      pluralAr: n.pluralAr && n.pluralAr !== n.singularAr ? n.pluralAr : undefined,
+      meaningSummary: Array.from(meaningSet).slice(0, 2).join(' · ') || undefined,
+    }))
+    .sort((a, b) => b.count - a.count);
 
   const nounCategoryCounts = {
     ADJ: { count: 0, uniqueLemmas: 0 },
@@ -2552,7 +2916,6 @@ export async function getVocabularyOccurrences(params: {
     const surahNum = Number(ayahKey.split(':')[0]);
     if (params.surah && surahNum !== params.surah) continue;
 
-    // Fast line-level pre-check before full ayah parse
     let quickMatch = false;
     for (const l of lines) {
       if (params.kind === 'root' && params.root) {
@@ -2581,8 +2944,7 @@ export async function getVocabularyOccurrences(params: {
         matchedSeg = w.segments.find((s) => s.root === params.root);
       } else if (params.kind === 'particle') {
         matchedSeg = w.segments.find((s) => {
-          const isP = s.pos !== 'DET';
-          if (!isP) return false;
+          if (s.pos === 'DET' || !isParticlePos(s.pos)) return false;
           if (params.pos && s.pos !== params.pos) return false;
           if (params.lemma && (s.lemma || s.arabic) !== params.lemma) return false;
           return true;
@@ -2639,25 +3001,30 @@ export async function getVocabularyOccurrences(params: {
       if (!matchedSeg) continue;
       totalOccurrences++;
 
-      let sectionLabel = matchedSeg.posArabic;
-      let sectionMeaning = matchedSeg.englishDescription || matchedSeg.posLabel;
+      const roman: Record<string, string> = {
+        '1': 'I', '2': 'II', '3': 'III', '4': 'IV', '5': 'V',
+        '6': 'VI', '7': 'VII', '8': 'VIII', '9': 'IX', '10': 'X',
+      };
+      let sectionLabel = `${matchedSeg.posLabel} (${matchedSeg.posArabic})`;
+      let sectionMeaning = normalizeIrabTerms(matchedSeg.englishDescription || matchedSeg.posLabel);
       if (params.kind === 'verb') {
-        const aspectAr =
+        const aspectLabel =
           matchedSeg.aspect === 'PERF'
-            ? 'ماضٍ'
+            ? 'Past · ماضٍ'
             : matchedSeg.aspect === 'IMPF'
-            ? 'مضارع'
-            : 'أمر';
-        const voiceAr = matchedSeg.voice === 'PASS' ? 'مبني للمجهول' : 'مبني للمعلوم';
-        sectionLabel = `الباب ${matchedSeg.verbForm || '1'} · ${aspectAr} · ${voiceAr}`;
+            ? 'Present · مضارع'
+            : 'Imperative · أمر';
+        const voiceLabel = matchedSeg.voice === 'PASS' ? 'Passive · مبني للمجهول' : 'Active · مبني للمعلوم';
+        const vf = matchedSeg.verbForm || '1';
+        sectionLabel = `Form ${roman[vf] || vf} · ${aspectLabel} · ${voiceLabel}`;
       } else if (params.kind === 'particle') {
         const lex = lookupParticleLexicon(matchedSeg.pos, matchedSeg.lemma || params.lemma);
-        sectionLabel = `${lex.categoryAr} · ${matchedSeg.posLabel}`;
+        sectionLabel = `${lex.categoryEn} (${lex.categoryAr})`;
         sectionMeaning = lex.meaningEn;
       } else if (params.kind === 'root') {
         sectionLabel = matchedSeg.verbForm
-          ? `${matchedSeg.posArabic} (الباب ${matchedSeg.verbForm})`
-          : matchedSeg.posArabic;
+          ? `Form ${roman[matchedSeg.verbForm] || matchedSeg.verbForm} · ${matchedSeg.posLabel} (${matchedSeg.posArabic})`
+          : `${matchedSeg.posLabel} (${matchedSeg.posArabic})`;
       }
 
       let bucket = sectionMap.get(sectionLabel);
@@ -2672,6 +3039,7 @@ export async function getVocabularyOccurrences(params: {
         0
       );
       if (currentSaved < limit) {
+        const wbw = lookupWordWbwGloss(w.surah, w.ayah, w.wordIndex);
         const beforeWords = words.slice(Math.max(0, idx - 3), idx).map((x) => x.arabicFull).join(' ');
         const afterWords = words.slice(idx + 1, idx + 4).map((x) => x.arabicFull).join(' ');
         bucket.occurrences.push({
@@ -2679,7 +3047,9 @@ export async function getVocabularyOccurrences(params: {
           surah: w.surah,
           ayah: w.ayah,
           wordIndex: w.wordIndex,
-          translation: matchedSeg.englishDescription || sectionMeaning || matchedSeg.posLabel,
+          transliteration: wbw?.phonetic,
+          translation: wbw?.trans || sectionMeaning || matchedSeg.posLabel,
+          morphLabel: normalizeIrabTerms(matchedSeg.englishDescription || matchedSeg.posLabel),
           beforeArabic: beforeWords,
           targetArabic: w.arabicFull,
           afterArabic: afterWords,
@@ -2696,6 +3066,8 @@ export async function getVocabularyOccurrences(params: {
       meaning: b.meaning,
       occurrences: b.occurrences,
     }));
+
+  enrichVerbAndNounMetadataForSections(sections);
 
   return { totalOccurrences, sections };
 }
