@@ -474,6 +474,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
         verbForm: v.verbForm,
         limit: '150',
       });
+      if (v.rootArabic) qs.set('root', v.rootArabic);
       if (selectedVoice !== 'ALL') qs.set('voice', selectedVoice);
       if (selectedAspect !== 'ALL') qs.set('aspect', selectedAspect);
       const res = await fetch(`/api/linguistics/vocabulary/occurrences?${qs.toString()}`);
@@ -1089,19 +1090,22 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                         </p>
                       )}
 
-                      {(v.pastFormAr || v.presentFormAr) && (
-                        <div
-                          dir="rtl"
-                          className="text-[11.5px] text-stone-700 flex items-center gap-2 flex-wrap"
-                        >
-                          {v.pastFormAr && (
-                            <span>
-                              الماضي: <strong className="font-corpus-ar text-sm text-emerald-950">{v.pastFormAr}</strong>
-                            </span>
-                          )}
+                      {(v.presentFormAr || v.pastFormAr) && (
+                        <div className="text-[11.5px] text-stone-700 flex items-center gap-2.5 flex-wrap">
                           {v.presentFormAr && (
                             <span>
-                              المضارع: <strong className="font-corpus-ar text-sm text-emerald-950">{v.presentFormAr}</strong>
+                              المضارع:{' '}
+                              <strong dir="rtl" className="font-corpus-ar text-sm text-emerald-950">
+                                {v.presentFormAr}
+                              </strong>
+                            </span>
+                          )}
+                          {v.pastFormAr && (
+                            <span>
+                              الماضي:{' '}
+                              <strong dir="rtl" className="font-corpus-ar text-sm text-emerald-950">
+                                {v.pastFormAr}
+                              </strong>
                             </span>
                           )}
                         </div>
@@ -1328,21 +1332,21 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       Quranic Meanings: {inspection.meaningEn}
                     </p>
                   )}
-                  {(inspection.pastFormAr || inspection.presentFormAr) && (
+                  {(inspection.presentFormAr || inspection.pastFormAr) && (
                     <div className="text-xs text-emerald-950 flex items-center gap-3 flex-wrap pt-0.5">
-                      {inspection.pastFormAr && (
-                        <span>
-                          Past (الماضي):{' '}
-                          <strong dir="rtl" className="font-corpus-ar text-sm">
-                            {inspection.pastFormAr}
-                          </strong>
-                        </span>
-                      )}
                       {inspection.presentFormAr && (
                         <span>
                           Present (المضارع):{' '}
                           <strong dir="rtl" className="font-corpus-ar text-sm">
                             {inspection.presentFormAr}
+                          </strong>
+                        </span>
+                      )}
+                      {inspection.pastFormAr && (
+                        <span>
+                          Past (الماضي):{' '}
+                          <strong dir="rtl" className="font-corpus-ar text-sm">
+                            {inspection.pastFormAr}
                           </strong>
                         </span>
                       )}
@@ -1440,21 +1444,21 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                           </span>
                         </div>
 
-                        {(sec.pastFormAr || sec.presentFormAr || sec.singularAr || sec.pluralAr) && (
+                        {(sec.presentFormAr || sec.pastFormAr || sec.singularAr || sec.pluralAr) && (
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-emerald-950">
-                            {sec.pastFormAr && (
-                              <span>
-                                Past (الماضي):{' '}
-                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
-                                  {sec.pastFormAr}
-                                </span>
-                              </span>
-                            )}
                             {sec.presentFormAr && (
                               <span>
                                 Present (المضارع):{' '}
                                 <span dir="rtl" className="font-corpus-ar font-bold text-sm">
                                   {sec.presentFormAr}
+                                </span>
+                              </span>
+                            )}
+                            {sec.pastFormAr && (
+                              <span>
+                                Past (الماضي):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.pastFormAr}
                                 </span>
                               </span>
                             )}

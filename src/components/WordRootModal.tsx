@@ -645,21 +645,21 @@ export const WordRootModal: React.FC<WordRootModalProps> = ({
                           </span>
                         </div>
 
-                        {(sec.pastFormAr || sec.presentFormAr || sec.singularAr || sec.pluralAr) && (
+                        {(sec.presentFormAr || sec.pastFormAr || sec.singularAr || sec.pluralAr) && (
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px] text-emerald-950">
-                            {sec.pastFormAr && (
-                              <span>
-                                Past (الماضي):{' '}
-                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
-                                  {sec.pastFormAr}
-                                </span>
-                              </span>
-                            )}
                             {sec.presentFormAr && (
                               <span>
                                 Present (المضارع):{' '}
                                 <span dir="rtl" className="font-corpus-ar font-bold text-sm">
                                   {sec.presentFormAr}
+                                </span>
+                              </span>
+                            )}
+                            {sec.pastFormAr && (
+                              <span>
+                                Past (الماضي):{' '}
+                                <span dir="rtl" className="font-corpus-ar font-bold text-sm">
+                                  {sec.pastFormAr}
                                 </span>
                               </span>
                             )}

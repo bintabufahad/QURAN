@@ -56,7 +56,7 @@ import {
   saveLocalMushafPosition,
 } from '../utils/cloudSyncStore';
 
-export type DashboardLayoutMode = 'landscape' | 'portrait' | 'quarter';
+export type DashboardLayoutMode = 'landscape' | 'portrait' | 'mobile' | 'quarter';
 
 interface MushafDashboardProps {
   chapters: Chapter[];
@@ -1817,7 +1817,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       {/* Ultra-Clean Mushaf Header Bar: Single ⚙️ Settings + Nas Size Controls (when Nas) + Skip Buttons + Maximize */}
       <div
         dir="rtl"
-        className="h-[38px] shrink-0 flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#B6CDA2]/40 text-xs text-stone-900"
+        className="min-h-[38px] shrink-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 pb-1.5 mb-1 border-b border-[#B6CDA2]/40 text-xs text-stone-900"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
@@ -1825,7 +1825,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             onClick={() => setShowMushafSettings((s) => !s)}
             title="المصحف والإعدادات · Navigation, View Mode & Text Sizes"
             aria-label="Mushaf Settings"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[34px] sm:min-h-0 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
               showMushafSettings
                 ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                 : 'bg-white border-[#B6CDA2] text-stone-900 hover:bg-[#B6CDA2]/25'
@@ -1874,8 +1874,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[48px] text-center">
-                S.{wbwSurahId}/114
+              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[44px] sm:w-[48px] text-center">
+                {wbwSurahId}/114
               </span>
               <button
                 type="button"
@@ -1898,7 +1898,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[50px] text-center">
+              <span className="font-mono-tabular text-[10.5px] font-bold text-stone-900 w-[48px] text-center">
                 {page}/604
               </span>
               <button
@@ -2149,6 +2149,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         </div>
       )}
 
+      {mushafMaximized && (
+        <div className="relative z-20 shrink-0 mb-1.5">
+          {renderAnnotationToolbar(layoutMode === 'mobile')}
+        </div>
+      )}
+
       {/* Mushaf Sheet Frame — Swipeable Page / Continuous Nas Text + Annotation Canvases */}
       <div
         ref={sheetRef}
@@ -2193,26 +2199,23 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 text-stone-600">
               <Loader2 className="w-6 h-6 animate-spin text-emerald-700" />
               <span className="text-xs font-medium">
-                جاري تحميل سورة {wbwChapter.name_arabic} (النص + كلمة بكلمة + التجويد)…
+                جاري تحميل سورة {wbwChapter.name_arabic}…
               </span>
             </div>
           ) : (
             <div
-              className={`relative z-10 flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-3 py-2 pr-1 ${
+              className={`relative z-10 flex-1 min-h-0 overflow-y-auto custom-scrollbar px-1 sm:px-3 py-2 ${
                 nasTajweed ? 'tajweed-enabled' : ''
               }`}
             >
-              {/* Surah Header & Nas Toggles Banner (WBW ON + Tajweed ON by default) */}
-              <div className="rounded-xl border border-[#B6CDA2] bg-[#EFE6CE] p-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    dir="rtl"
-                    className="font-quran text-lg font-bold text-stone-900"
-                  >
+              {/* Clean Classic Parchment Surah Header & Inline Toggles */}
+              <div className="pb-3 mb-4 border-b border-stone-300/80 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span dir="rtl" className="font-quran text-xl sm:text-2xl font-bold text-stone-900">
                     سُورَةُ {wbwChapter.name_arabic}
                   </span>
-                  <span className="text-xs font-bold text-emerald-950">
-                    ({wbwChapter.name_simple} · {wbwSurahVerses.length} Ayahs)
+                  <span className="text-xs font-medium text-stone-600">
+                    {wbwChapter.name_simple} ({wbwSurahVerses.length})
                   </span>
                 </div>
 
@@ -2220,7 +2223,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setNasShowWbw((v) => !v)}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
                       nasShowWbw
                         ? 'bg-emerald-800 border-emerald-900 text-white'
                         : 'bg-white border-[#B6CDA2] text-stone-800'
@@ -2232,7 +2235,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setNasTajweed((t) => !t)}
-                    className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
                       nasTajweed
                         ? 'bg-emerald-800 border-emerald-900 text-white'
                         : 'bg-white border-[#B6CDA2] text-stone-800'
@@ -2240,7 +2243,6 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                   >
                     تجويد {nasTajweed ? 'ON' : 'OFF'}
                   </button>
-
                   <select
                     aria-label="Choose Surah for Nas Reading"
                     value={wbwSurahId}
@@ -2250,7 +2252,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                       const ch = chapters.find((c) => c.id === sid);
                       if (ch) setPage(ch.pages[0]);
                     }}
-                    className="bg-white border border-[#B6CDA2] rounded-lg px-2 py-1 text-xs font-bold text-stone-900"
+                    className="bg-white border border-[#B6CDA2] rounded-lg px-2 py-1 text-xs font-bold text-stone-900 max-w-[165px]"
                   >
                     {chapters.map((ch) => (
                       <option key={ch.id} value={ch.id}>
@@ -2261,75 +2263,90 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                 </div>
               </div>
 
-              {wbwSurahVerses.map((v) => {
-                const isSelected = selectedAyahKey === v.verse_key;
-                const [vS, vA] = v.verse_key.split(':').map(Number);
-                const fullTrans = cleanTranslationText(
-                  v.translations?.find((t) => t.resource_id === 20)?.text ||
-                    v.translations?.[0]?.text
-                );
-                let spokenPos = 0;
+              {wbwSurahId !== 1 && wbwSurahId !== 9 && (
+                <div
+                  dir="rtl"
+                  style={{ fontSize: `${Math.max(22, nasFontSize - 2)}px` }}
+                  className="text-center font-quran text-stone-900 pb-4 mb-2 border-b border-stone-200/80"
+                >
+                  بِسْمِ اللَّهِ الرَّحْمَـٰنِ الرَّحِيمِ
+                </div>
+              )}
 
-                return (
-                  <div
-                    key={v.verse_key}
-                    onClick={() => setSelectedAyahKey(v.verse_key)}
-                    className={`rounded-xl border p-3 space-y-2 transition-colors ${
-                      isSelected
-                        ? 'bg-white border-emerald-700 shadow-xs'
-                        : 'bg-white/80 border-[#B6CDA2]/60 hover:bg-white'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#B6CDA2]/30 text-[11px]">
-                      <span className="font-mono-tabular font-bold px-2 py-0.5 rounded bg-[#EEF4DF] border border-[#B6CDA2] text-emerald-950">
-                        {v.verse_key}
-                      </span>
-                      <span className="text-[10px] text-stone-500">
-                        Tap word for Root & All Occurrences
-                      </span>
-                    </div>
+              <div className="divide-y divide-stone-300/75">
+                {wbwSurahVerses.map((v) => {
+                  const isSelected = selectedAyahKey === v.verse_key;
+                  const [vS, vA] = v.verse_key.split(':').map(Number);
+                  const sahihTrans = cleanTranslationText(
+                    v.translations?.find((t) => t.resource_id === 20)?.text ||
+                      v.translations?.[0]?.text
+                  );
+                  const muhsinTrans = cleanTranslationText(
+                    v.translations?.find((t) => t.resource_id === 203)?.text
+                  );
+                  let spokenPos = 0;
 
-                    {nasShowWbw ? (
-                      <div dir="rtl" className="flex flex-wrap gap-2 items-start">
-                        {v.words.map((w) => {
-                          if (w.char_type_name === 'end') {
+                  return (
+                    <article
+                      key={v.verse_key}
+                      onClick={() => setSelectedAyahKey(v.verse_key)}
+                      className={`py-5 first:pt-2 space-y-5 transition-colors ${
+                        isSelected ? 'bg-[#EFE6CE]/35 -mx-2 px-2 rounded-lg' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500">
+                        <span className="font-mono-tabular font-semibold text-emerald-900">
+                          {v.verse_key}
+                        </span>
+                        <span className="text-[10.5px] text-stone-400">
+                          Tap Arabic word for morphology &amp; roots
+                        </span>
+                      </div>
+
+                      {nasShowWbw ? (
+                        <div
+                          dir="rtl"
+                          className="flex flex-wrap items-end gap-x-4 sm:gap-x-5 gap-y-5"
+                        >
+                          {v.words.map((w) => {
+                            if (w.char_type_name === 'end') {
+                              return (
+                                <span
+                                  key={w.id}
+                                  style={{ fontSize: `${Math.max(18, nasFontSize - 4)}px` }}
+                                  className="self-center font-quran text-[#8E651C] px-1 pb-2"
+                                >
+                                  ۝{v.verse_number}
+                                </span>
+                              );
+                            }
+                            spokenPos++;
+                            const thisPos = spokenPos;
+                            const isWordSel = isSelected && selectedWordIndex === thisPos;
+                            const tjTokens = nasTajweed
+                              ? parseTajweedTokens(w.text_uthmani_tajweed)
+                              : [];
+
                             return (
-                              <span
+                              <button
                                 key={w.id}
-                                style={{ fontSize: `${Math.max(16, nasFontSize - 4)}px` }}
-                                className="self-center font-quran text-[#8E651C] px-1"
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedAyahKey(v.verse_key);
+                                  setSelectedWordIndex(thisPos);
+                                  setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
+                                }}
+                                title="Tap for Word Root, Morphology & Audio"
+                                className={`group inline-flex flex-col items-center pb-2 border-b text-center transition-colors ${
+                                  isWordSel
+                                    ? 'border-emerald-800 bg-[#B6CDA2]/30 px-1.5 rounded-t'
+                                    : 'border-stone-300/85 hover:border-emerald-700'
+                                }`}
                               >
-                                ۝{v.verse_number}
-                              </span>
-                            );
-                          }
-                          spokenPos++;
-                          const thisPos = spokenPos;
-                          const isWordSel = isSelected && selectedWordIndex === thisPos;
-                          const tjTokens = nasTajweed
-                            ? parseTajweedTokens(w.text_uthmani_tajweed)
-                            : [];
-
-                          return (
-                            <div
-                              key={w.id}
-                              className={`flex flex-col items-center rounded-xl px-2 py-1.5 border transition-colors ${
-                                isWordSel
-                                  ? 'bg-[#B6CDA2]/45 border-emerald-800'
-                                  : 'bg-[#FCF9F0] border-[#B6CDA2]/65 hover:bg-[#B6CDA2]/20'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedAyahKey(v.verse_key);
-                                    setSelectedWordIndex(thisPos);
-                                    setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
-                                  }}
+                                <span
                                   style={{ fontSize: `${nasFontSize}px` }}
-                                  className="font-quran text-stone-900 leading-snug hover:text-emerald-900"
+                                  className="font-quran text-stone-900 leading-[1.65] group-hover:text-emerald-950"
                                 >
                                   {tjTokens.length > 0
                                     ? tjTokens.map((tok, ti) => (
@@ -2338,95 +2355,102 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                                         </span>
                                       ))
                                     : w.text_uthmani}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    playWordClip(vS, vA, thisPos);
-                                  }}
-                                  title="Pronounce word"
-                                  className="p-0.5 text-stone-400 hover:text-emerald-800"
-                                >
-                                  <Volume2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                              {w.transliteration?.text && (
+                                </span>
                                 <span
                                   dir="ltr"
-                                  style={{ fontSize: `${Math.max(9, englishFontSize - 2)}px` }}
-                                  className="font-mono text-sky-800"
+                                  style={{ fontSize: `${englishFontSize}px` }}
+                                  className="mt-1 font-sans text-stone-600 leading-snug max-w-[175px]"
                                 >
-                                  {w.transliteration.text}
+                                  {w.translation?.text || '—'}
                                 </span>
-                              )}
-                              <span
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div
+                          dir="rtl"
+                          className="flex flex-wrap items-baseline gap-x-2 gap-y-2 leading-[2.2]"
+                        >
+                          {v.words.map((w) => {
+                            if (w.char_type_name === 'end') {
+                              return (
+                                <span
+                                  key={w.id}
+                                  style={{ fontSize: `${Math.max(18, nasFontSize - 4)}px` }}
+                                  className="font-quran text-[#8E651C] px-0.5"
+                                >
+                                  ۝{v.verse_number}
+                                </span>
+                              );
+                            }
+                            spokenPos++;
+                            const thisPos = spokenPos;
+                            const tjTokens = nasTajweed
+                              ? parseTajweedTokens(w.text_uthmani_tajweed)
+                              : [];
+                            return (
+                              <button
+                                key={w.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedAyahKey(v.verse_key);
+                                  setSelectedWordIndex(thisPos);
+                                  setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
+                                }}
+                                style={{ fontSize: `${nasFontSize}px` }}
+                                className="font-quran text-stone-900 hover:bg-[#B6CDA2]/25 rounded px-0.5"
+                              >
+                                {tjTokens.length > 0
+                                  ? tjTokens.map((tok, ti) => (
+                                      <span key={ti} className={tok.ruleClass}>
+                                        {tok.text}
+                                      </span>
+                                    ))
+                                  : w.text_uthmani}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(sahihTrans || muhsinTrans) && (
+                        <div className="space-y-4 pt-1" dir="ltr">
+                          {sahihTrans && (
+                            <div className="space-y-1">
+                              <div className="text-[12px] font-serif text-stone-500">
+                                English - Sahih International
+                              </div>
+                              <TranslationWithFootnotes
+                                text={sahihTrans}
                                 dir="ltr"
                                 style={{ fontSize: `${englishFontSize}px` }}
-                                className="font-semibold text-emerald-950 text-center leading-tight max-w-[155px]"
-                              >
-                                {w.translation?.text || '—'}
-                              </span>
+                                className="text-stone-900 font-sans leading-relaxed"
+                              />
                             </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div dir="rtl" className="flex flex-wrap items-baseline gap-x-2 gap-y-1.5 leading-[2.1]">
-                        {v.words.map((w) => {
-                          if (w.char_type_name === 'end') {
-                            return (
-                              <span
-                                key={w.id}
-                                style={{ fontSize: `${Math.max(16, nasFontSize - 4)}px` }}
-                                className="font-quran text-[#8E651C] px-0.5"
-                              >
-                                ۝{v.verse_number}
-                              </span>
-                            );
-                          }
-                          spokenPos++;
-                          const thisPos = spokenPos;
-                          const tjTokens = nasTajweed
-                            ? parseTajweedTokens(w.text_uthmani_tajweed)
-                            : [];
-                          return (
-                            <button
-                              key={w.id}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedAyahKey(v.verse_key);
-                                setSelectedWordIndex(thisPos);
-                                setRootModalTarget({ surah: vS, ayah: vA, wordIndex: thisPos });
-                              }}
-                              style={{ fontSize: `${nasFontSize}px` }}
-                              className="font-quran text-stone-900 hover:bg-[#B6CDA2]/25 rounded px-0.5"
-                            >
-                              {tjTokens.length > 0
-                                ? tjTokens.map((tok, ti) => (
-                                    <span key={ti} className={tok.ruleClass}>
-                                      {tok.text}
-                                    </span>
-                                  ))
-                                : w.text_uthmani}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                          )}
 
-                    {fullTrans && (
-                      <TranslationWithFootnotes
-                        text={fullTrans}
-                        dir="ltr"
-                        style={{ fontSize: `${englishFontSize}px` }}
-                        className="pt-1.5 border-t border-stone-200/80 text-stone-800 font-sans leading-relaxed"
-                      />
-                    )}
-                  </div>
-                );
-              })}
+                          {muhsinTrans && (
+                            <div className="space-y-1">
+                              <div className="text-[12px] font-serif text-stone-500">
+                                English - Mohsin Khan/Taqi-ud-Din al-Hilali
+                              </div>
+                              <TranslationWithFootnotes
+                                text={muhsinTrans}
+                                dir="ltr"
+                                style={{ fontSize: `${englishFontSize}px` }}
+                                className="text-stone-900 font-sans leading-relaxed"
+                                accentClassName="text-amber-900 hover:text-amber-950"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           )
         ) : loading ? (
@@ -2582,6 +2606,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           </div>
         )}
       </div>
+
+      {mushafMaximized && (
+        <div className="relative z-30 shrink-0 pt-1.5">
+          {renderReciterBar(false)}
+        </div>
+      )}
     </section>
   );
 
@@ -3193,8 +3223,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     return (
       <div
         className={`relative ${
-          compact ? 'h-[48px] px-2.5' : 'h-[54px] px-3'
-        } shrink-0 w-full min-w-0 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-xl flex items-center justify-between gap-2 whitespace-nowrap`}
+          compact ? 'min-h-[46px] px-2 py-1' : 'min-h-[52px] px-2.5 sm:px-3 py-1.5'
+        } shrink-0 w-full min-w-0 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-2`}
       >
         {/* Hidden audio preloader */}
         <audio ref={preloadAudioRef} preload="auto" className="hidden" />
@@ -3203,7 +3233,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         {showRangePopover && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="fixed bottom-16 right-3 sm:absolute sm:bottom-[58px] sm:right-2 z-50 w-[calc(100vw-24px)] max-w-[350px] rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-2xl p-3 text-xs text-stone-900 space-y-2.5 whitespace-normal"
+            className="fixed bottom-20 right-3 sm:absolute sm:bottom-[58px] sm:right-2 z-[90] w-[calc(100vw-24px)] max-w-[350px] rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-2xl p-3 text-xs text-stone-900 space-y-2.5 whitespace-normal"
           >
             <div className="flex items-center justify-between pb-1.5 border-b border-[#B6CDA2]/50">
               <span className="font-bold text-emerald-950 flex items-center gap-1.5">
@@ -3528,33 +3558,33 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           </div>
         )}
 
-        <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+        <div className="flex items-center gap-2 min-w-0 shrink-0 sm:shrink overflow-hidden">
           <Volume2 className="w-4 h-4 text-emerald-800 shrink-0" />
           <div className="min-w-0 overflow-hidden">
             <div className="text-xs font-bold text-stone-900 flex items-center gap-1.5">
-              <span className="truncate">{compact ? 'Ayah' : 'Surah Ayah Reciter'}</span>
+              <span className="truncate">{compact ? 'Ayah' : 'Reciter'}</span>
               <span className="font-mono-tabular text-emerald-900 bg-white px-1.5 py-0.5 rounded border border-[#B6CDA2] shrink-0 text-[11px]">
                 {selectedAyahKey}
               </span>
             </div>
             {!compact && (
-              <div className="text-[10px] text-stone-600 truncate">
+              <div className="text-[10px] text-stone-600 truncate max-w-[160px]">
                 {audioStatusMsg ||
                   repeatStatusLabel ||
                   (selectedReciterId.startsWith('custom:')
                     ? customAudioSources.find((s) => `custom:${s.id}` === selectedReciterId)?.label ||
                       'Uploaded Recitation'
                     : selectedReciterId === 'my-voice'
-                    ? `My Voice (${voiceMappings.length} saved recordings)`
+                    ? `My Voice (${voiceMappings.length})`
                     : currentReciter
                     ? `${currentReciter.arabicName || currentReciter.name}`
-                    : 'Loading reciters…')}
+                    : 'Loading…')}
               </div>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 w-full sm:w-auto sm:flex-1 sm:justify-end min-w-0">
           {(() => {
             const targetSurah = activeChapter.id;
             const matchesScope = (src: CustomAudioSource) => {
@@ -3575,9 +3605,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                 aria-label="اختر القارئ · Select Reciter"
                 value={selectedReciterId}
                 onChange={(e) => handleReciterChange(e.target.value)}
-                className={`${
-                  compact ? 'w-[125px] sm:w-[155px]' : 'w-[155px] sm:w-[205px]'
-                } truncate bg-white text-stone-900 border border-[#B6CDA2] rounded-lg px-2 py-1 text-xs font-semibold focus:outline-none`}
+                className="flex-1 min-w-0 w-full sm:max-w-[195px] truncate bg-white text-stone-900 border border-[#B6CDA2] rounded-lg px-2 py-1.5 sm:py-1 text-xs font-semibold focus:outline-none"
               >
                 {matchedCustom.length > 0 && (
                   <optgroup label="⭐ تلاوتي لهذه السورة · Matching Uploads">
@@ -3612,10 +3640,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               type="button"
               onClick={() => onOpenAudioDivision(selectedAyahKey)}
               title="Divide Ayah into Parts & Repeat up to 50× or Record My Voice"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#B6CDA2]/70 bg-white text-stone-800 hover:bg-[#B6CDA2]/25 text-[11px] font-bold shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 rounded-lg border border-[#B6CDA2]/70 bg-white text-stone-800 hover:bg-[#B6CDA2]/25 text-[11px] font-bold shrink-0"
             >
               <Scissors className="w-3 h-3 text-emerald-800" />
-              <span>Parts</span>
+              <span className="hidden xs:inline sm:inline">Parts</span>
             </button>
           )}
 
@@ -3623,7 +3651,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             type="button"
             onClick={() => setShowRangePopover((s) => !s)}
             title="Ayah Range & Repeat Controls"
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
+            className={`inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
               hasCustomRepeat || showRangePopover
                 ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                 : 'bg-white border-[#B6CDA2]/70 text-stone-700 hover:bg-[#B6CDA2]/20'
@@ -3646,8 +3674,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                 !selectedReciterId.startsWith('custom:') &&
                 reciters.length === 0)
             }
-            className={`inline-flex items-center gap-1 ${
-              compact ? 'px-2.5 py-1' : 'px-3.5 py-1.5'
+            className={`inline-flex items-center justify-center gap-1 ${
+              compact ? 'px-2.5 py-1' : 'px-3 py-1.5'
             } rounded-xl bg-emerald-800 text-white font-bold hover:bg-emerald-900 disabled:opacity-60 transition-colors shadow-xs shrink-0`}
           >
             {isBufferingAudio ? (
@@ -3704,10 +3732,46 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     );
   }
 
-  // MODE 2: Tablet Portrait Mode (Top: Mushaf 62% + Tafsir/Translation 38% OR Revision Side; Middle: Bigger Graph; Bottom: Reciter)
+  // MODE 2: Mobile Phone Vertical Stack (<768px — full-width readable Mushaf, zero squeezed columns)
+  if (layoutMode === 'mobile') {
+    return (
+      <div className="w-full px-2 py-2 flex flex-col gap-2.5 pb-6">
+        <div className="h-[68dvh] min-h-[420px] max-h-[660px] w-full min-w-0">
+          {renderMushafCard(true)}
+        </div>
+
+        {showRevisionBesideTarteel ? (
+          <div className="relative z-10 w-full min-w-0">
+            <HizbRevisionView
+              revisionMasks={revisionMasks}
+              onChangeRevisionMasks={onChangeRevisionMasks}
+              firebaseUser={firebaseUser}
+              onJumpToMushafPage={(pg, ak) => {
+                setMushafMode('mushaf');
+                setTarteelRevisionSplit(false);
+                setPage(pg);
+                if (ak) setSelectedAyahKey(ak);
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            {renderAnnotationToolbar(true)}
+            <div className="relative z-10">{renderReciterBar(false)}</div>
+            {renderTranslationsCard(true, 'min-h-[260px] max-h-[420px]')}
+            {renderDependencyGraphCard('h-[330px] shrink-0')}
+          </>
+        )}
+
+        {renderWordRootModalIfOpen()}
+      </div>
+    );
+  }
+
+  // MODE 3: Tablet Portrait Mode (Top: Mushaf 58% + Tafsir/Translation 42% OR Revision Side; Middle: Graph; Bottom: Reciter)
   if (layoutMode === 'portrait') {
     return (
-      <div className="w-full max-w-[1100px] mx-auto px-2.5 sm:px-4 py-2 h-[calc(100vh-49px)] overflow-hidden flex flex-col gap-2">
+      <div className="w-full max-w-[1100px] mx-auto px-3 sm:px-4 py-2 h-[calc(100vh-49px)] overflow-hidden flex flex-col gap-2">
         {showRevisionBesideTarteel ? (
           <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 gap-2 overflow-hidden">
             {renderMushafCard(true)}
@@ -3727,7 +3791,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           </div>
         ) : (
           <>
-            <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,62%)_minmax(0,38%)] gap-2">
+            <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,58%)_minmax(0,42%)] gap-2">
               {renderMushafCard(true)}
               <div className="min-w-0 h-full min-h-0 flex flex-col overflow-hidden">
                 {renderAnnotationToolbar(true)}
@@ -3735,8 +3799,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               </div>
             </div>
 
-            {/* Middle Row: Larger Full-Width Dependency Graph */}
-            {renderDependencyGraphCard('h-[41%] min-h-[235px] max-h-[340px] shrink-0')}
+            {/* Middle Row: Full-Width Dependency Graph */}
+            {renderDependencyGraphCard('h-[38%] min-h-[225px] max-h-[320px] shrink-0')}
           </>
         )}
 
@@ -3747,10 +3811,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     );
   }
 
-  // MODE 3: Standard Landscape / Desktop Mode (Left: Mushaf/Tarteel; Right: Toolbar + Graph + Tafsir OR Revision Split)
+  // MODE 4: Standard Landscape / Desktop Mode (Dominant Mushaf 55% Left; Proportional Toolbar + Graph + Tafsir 45% Right)
   return (
     <div className="w-full max-w-[1760px] mx-auto px-3 sm:px-5 py-2.5 h-[calc(100vh-49px)] overflow-hidden">
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,44%)_minmax(0,56%)] gap-3 h-full min-h-0">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,55%)_minmax(0,45%)] gap-3 h-full min-h-0">
         {renderMushafCard(false)}
 
         {showRevisionBesideTarteel ? (
@@ -3770,8 +3834,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         ) : (
           <section className="min-w-0 w-full h-full min-h-0 flex flex-col gap-2 overflow-hidden">
             {renderAnnotationToolbar(false)}
-            {renderDependencyGraphCard('flex-[1.55] min-h-0')}
-            {renderTranslationsCard(false, 'flex-[0.85] min-h-0')}
+            {renderDependencyGraphCard('flex-[1.25] min-h-0')}
+            {renderTranslationsCard(false, 'flex-[0.95] min-h-0')}
             <div className="relative z-10 shrink-0">{renderReciterBar(false)}</div>
           </section>
         )}

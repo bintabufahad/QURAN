@@ -559,6 +559,10 @@ function parseMorphFeatures(tag: string, raw: string): {
     englishDescription = basePosLabel;
   }
 
+  if (tag === 'V' && lemma) {
+    lemma = normalizeVerbPastLemma(lemma, verbForm || '1', root) || toThirdPersonImpf(lemma);
+  }
+
   return {
     pos,
     role,
@@ -1775,21 +1779,65 @@ function toThirdPersonImpf(rawStem: string): string {
   return s;
 }
 
-function normalizeVerbPastLemma(lemma: string, verbForm?: string): string {
+function normalizeVerbPastLemma(lemma: string, verbForm?: string, rootArabic?: string | null): string | undefined {
   const l = lemma.trim();
-  if (!l) return l;
-  // QAC/mustafa0x sometimes writes Form X hollow lemmas in imperfect form like اسْتَعِينُ
+  if (!l) return undefined;
   const bare = stripArabicDiacritics(l);
+  const r = (rootArabic || '').trim();
+
+  // Form X / IV hollow imperfect lemmas like اسْتَعِينُ
   if (verbForm === '10' && /^است.ي.$/.test(bare)) {
-    const c1 = bare[3];
-    const c3 = bare[5];
-    return `اِسْتَ${c1}َا${c3}َ`;
+    return `اِسْتَ${bare[3]}َا${bare[5]}َ`;
   }
   if (verbForm === '4' && /^أ.ي.$/.test(bare)) {
-    const c1 = bare[1];
-    const c3 = bare[3];
-    return `أَ${c1}َا${c3}َ`;
+    return `أَ${bare[1]}َا${bare[3]}َ`;
   }
+
+  // Strip feminine 3FS suffix FIRST (before rejecting أُ... passive pasts like أُمْطِرَتْ / أُجِيبَتْ)
+  if ((l.endsWith('تْ') || l.endsWith('ت')) && !r.endsWith('ت')) {
+    const stripped = l.replace(/[\u064e\u064f\u0650\u0652]*تْ?$/, '');
+    const sb = stripArabicDiacritics(stripped);
+    const hasShadda = /\u0651/.test(stripped.slice(-2));
+    // Defective root ending in و or ي where final weak letter was elided before تْ (أَغْنَتْ -> أَغْنى, بَكَتْ -> بَكى, قَسَتْ -> قَسا)
+    if (r.length >= 3 && (r.endsWith('و') || r.endsWith('ي'))) {
+      const r2 = r[r.length - 2];
+      const lastBare = sb[sb.length - 1];
+      if (lastBare === r2 || (sb.length === 2 && !hasShadda)) {
+        if (verbForm && verbForm !== '1') {
+          return `${stripped}ى`;
+        }
+        return `${stripped}${r.endsWith('ي') ? 'ى' : 'ا'}`;
+      }
+    }
+    if (hasShadda || sb.length >= 3) {
+      return `${stripped}\u064e`;
+    }
+  }
+
+  // Reject imperfect-shaped lemmas (e.g., يُوقِنُ, نُقَدِّسُ, تَسُرُّ, يَصِلُ, يَتَفَجَّرُ, أُغْرِقُ)
+  if (/^[ينتأ]\u064f/.test(l)) return undefined;
+  if ((verbForm === '5' || verbForm === '6') && /^[ينتأ]ت/.test(bare)) return undefined;
+  if (verbForm !== '5' && verbForm !== '6') {
+    const startsWithRoot1 = r.length > 0 && bare[0] === r[0];
+    if (!startsWithRoot1 && /^[ينت]/.test(bare)) {
+      return undefined;
+    }
+    if (startsWithRoot1 && /^[ينتأ]/.test(bare) && bare.length >= 4 && bare[1] === r[0] && l.endsWith('\u064f')) {
+      return undefined;
+    }
+  }
+
+  // Replace trailing damma on truncated plural past stems (عَقَلُ -> عَقَلَ, أَفْسَدُ -> أَفْسَدَ, لَقُ -> لَقِيَ)
+  if (l.endsWith('\u064f')) {
+    if (bare.length === 2 && (r.endsWith('ي') || r.endsWith('و'))) {
+      return `${l.slice(0, -1)}${r.endsWith('ي') ? 'ِيَ' : 'َا'}`;
+    }
+    if (bare.length >= 3) {
+      return `${l.slice(0, -1)}\u064e`;
+    }
+    return undefined;
+  }
+
   return l;
 }
 
@@ -1836,6 +1884,7 @@ function enrichVerbAndNounMetadataForSections(sections: WordRootSection[]): void
     let pluralAr: string | undefined;
     let firstVerbLemma: string | undefined;
     let firstVerbForm: string | undefined;
+    let firstVerbRoot: string | undefined;
 
     for (const occ of sec.occurrences) {
       const wm = getWordMorph(occ.surah, occ.ayah, occ.wordIndex);
@@ -1847,6 +1896,7 @@ function enrichVerbAndNounMetadataForSections(sections: WordRootSection[]): void
       if (stem?.pos === 'V') {
         if (!firstVerbLemma && stem.lemma) firstVerbLemma = stem.lemma;
         if (!firstVerbForm && stem.verbForm) firstVerbForm = stem.verbForm;
+        if (!firstVerbRoot && stem.root) firstVerbRoot = stem.root;
         if (stem.aspect === 'PERF' && !pastFormAr) {
           if (stem.person === '3' && stem.gender === 'M' && stem.number === 'S') {
             pastFormAr = stem.arabic;
@@ -1873,10 +1923,18 @@ function enrichVerbAndNounMetadataForSections(sections: WordRootSection[]): void
     }
 
     if (firstVerbLemma && !pastFormAr) {
-      pastFormAr = normalizeVerbPastLemma(firstVerbLemma, firstVerbForm);
+      pastFormAr = normalizeVerbPastLemma(firstVerbLemma, firstVerbForm, firstVerbRoot);
     }
-    if (pastFormAr && !sec.pastFormAr) sec.pastFormAr = pastFormAr;
-    if (presentFormAr && !sec.presentFormAr) sec.presentFormAr = presentFormAr;
+    if (pastFormAr) {
+      sec.pastFormAr = pastFormAr;
+    } else {
+      delete sec.pastFormAr;
+    }
+    if (presentFormAr) {
+      sec.presentFormAr = presentFormAr;
+    } else {
+      delete sec.presentFormAr;
+    }
     if (singularAr && !sec.singularAr) sec.singularAr = singularAr;
     if (pluralAr && !sec.pluralAr && pluralAr !== singularAr) sec.pluralAr = pluralAr;
     if (!sec.meaningVariants || sec.meaningVariants.length === 0) {
@@ -2078,11 +2136,12 @@ function buildRootCoreMeaning(rootArabic: string, sections: WordRootSection[]): 
   for (const sec of sections.slice(0, 6)) {
     const m = sec.meaning || sec.meaningVariants?.slice(0, 3).join(', ');
     if (m) {
-      const formPart = sec.pastFormAr
-        ? `${sec.pastFormAr}${sec.presentFormAr ? ` / ${sec.presentFormAr}` : ''}`
-        : sec.singularAr
-        ? `${sec.singularAr}${sec.pluralAr ? ` / ${sec.pluralAr}` : ''}`
-        : sec.formLabel;
+      const formPart =
+        sec.presentFormAr || sec.pastFormAr
+          ? [sec.presentFormAr, sec.pastFormAr].filter(Boolean).join(' / ')
+          : sec.singularAr || sec.pluralAr
+          ? [sec.singularAr, sec.pluralAr].filter(Boolean).join(' / ')
+          : sec.formLabel;
       snippets.push(`${formPart}: ${m}`);
     }
   }
@@ -2737,7 +2796,7 @@ export async function getVocabularyCatalog(): Promise<VocabularyCatalogPayload> 
             rootArabic: parsed.root || null,
             verbForm: form,
             arabicSample: arabic,
-            pastFormAr: normalizeVerbPastLemma(lem, form),
+            pastFormAr: normalizeVerbPastLemma(lem, form, parsed.root),
             meaningSet: new Set<string>(),
             count: 0,
             comboCounts: {},
@@ -2918,8 +2977,13 @@ export async function getVocabularyOccurrences(params: {
 
     let quickMatch = false;
     for (const l of lines) {
-      if (params.kind === 'root' && params.root) {
+      if ((params.kind === 'root' || params.kind === 'verb') && params.root) {
         if (l.includes(`ROOT:${params.root}`)) {
+          quickMatch = true;
+          break;
+        }
+      } else if (params.kind === 'verb' && !params.root) {
+        if (l.includes('\tV\t')) {
           quickMatch = true;
           break;
         }

@@ -429,7 +429,7 @@ export function createApp(): express.Express {
         }),
       }));
 
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({
         ...ling,
         graphs: enrichedGraphs,
@@ -448,7 +448,7 @@ export function createApp(): express.Express {
     try {
       await ensureQuranLinguisticsLoaded();
       const summary = await getCoverageSummary();
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json(summary);
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to read coverage summary' });
@@ -525,7 +525,7 @@ export function createApp(): express.Express {
       }
       const ayahTranslation = sahihTranslation || muhsinKhanTranslation || '';
 
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({
         ...rootData,
         arabicWord: rootData.arabicWord || uthmaniWordText,
@@ -609,7 +609,7 @@ export function createApp(): express.Express {
       const verseTextUthmani =
         entry?.textUthmani || (await getAyahUthmaniFallback(surah, ayah).catch(() => ''));
 
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({
         ayahKey,
         surah,
@@ -626,7 +626,7 @@ export function createApp(): express.Express {
   app.get('/api/linguistics/vocabulary', async (_req, res) => {
     try {
       const catalog = await getVocabularyCatalog();
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json(catalog);
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to build Quran vocabulary catalog' });
@@ -670,7 +670,7 @@ export function createApp(): express.Express {
         surah: surah && Number.isInteger(surah) ? surah : undefined,
         limit: limit && Number.isInteger(limit) ? limit : undefined,
       });
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to query vocabulary occurrences' });

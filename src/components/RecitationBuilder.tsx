@@ -43,6 +43,7 @@ interface RecitationBuilderProps {
   onDeletePlaylist: (id: string) => Promise<void>;
   onStartPlayback: (config: CustomRecitationConfig, startSegmentIdx?: number) => void;
   activeConfigId?: string;
+  onDivideCustomAudio?: (sourceId: string) => void;
 }
 
 type UploadScopeType = 'surah' | 'ayah-range' | 'page' | 'juz';
@@ -76,6 +77,7 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
   onDeletePlaylist,
   onStartPlayback,
   activeConfigId,
+  onDivideCustomAudio,
 }) => {
   // Clean empty initial state — user chooses everything explicitly
   const [configName, setConfigName] = useState('');
@@ -1259,6 +1261,16 @@ export const RecitationBuilder: React.FC<RecitationBuilderProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {onDivideCustomAudio && (
+                        <button
+                          type="button"
+                          onClick={() => onDivideCustomAudio(src.id)}
+                          title="تقسيم أو تقطيع آية بآية · Open in Audio Division Studio"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] text-emerald-950 text-[11px] font-bold hover:bg-[#B6CDA2]/60"
+                        >
+                          <span>تقسيم</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handlePlaySingleCustomSource(src)}

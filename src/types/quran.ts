@@ -487,6 +487,7 @@ export interface DividedAyahPart {
   label: string;
   wordStart: number;
   wordEnd: number;
+  ayahNumber?: number;
   arabicSnippet: string;
   startSec: number;
   endSec: number;
@@ -497,6 +498,7 @@ export interface DividedAyahPart {
 export interface DividedAyahPreset {
   id: string;
   name: string;
+  scope?: 'ayah' | 'surah';
   surah: number;
   ayah: number;
   reciterId: string;

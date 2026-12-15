@@ -83,7 +83,8 @@ export default function App() {
   const [learningWords, setLearningWords] = useState<SavedLearningWord[]>(() =>
     loadLocalLearningWords()
   );
-  const [divisionSeedAyahKey, setDivisionSeedAyahKey] = useState<string>('1:1');
+  const [divisionSeedAyahKey, setDivisionSeedAyahKey] = useState<string>('');
+  const [divisionSeedCustomAudioId, setDivisionSeedCustomAudioId] = useState<string>('');
   const [activeRecitationConfig, setActiveRecitationConfig] =
     useState<CustomRecitationConfig | null>(null);
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number>(0);
@@ -223,6 +224,9 @@ export default function App() {
     // Quarter-screen / split-mode compact strip (e.g. 1/4th bottom split while Focus Timer uses top 3/4)
     if (viewport.height <= 460 || (viewport.width <= 380 && viewport.height <= 540)) {
       return 'quarter';
+    }
+    if (viewport.width < 768) {
+      return 'mobile';
     }
     if (viewport.height > viewport.width) {
       return 'portrait';
@@ -384,14 +388,15 @@ export default function App() {
 
       {/* Slim Top Navigation Bar (hidden automatically in 1/4th Split Mode to maximize space) */}
       {!hideTopHeader && (
-        <header className="sticky top-0 z-40 border-b border-[#B6CDA2]/25 bg-black/80 backdrop-blur-md">
-          <div className="max-w-[1720px] mx-auto px-3 sm:px-6 h-12 flex items-center justify-between gap-2 overflow-x-auto custom-scrollbar">
+        <header className="sticky top-0 z-40 border-b border-[#B6CDA2]/25 bg-black/85 backdrop-blur-md">
+          <div className="max-w-[1720px] mx-auto px-2.5 sm:px-6 h-12 flex items-center justify-between gap-2 overflow-x-auto custom-scrollbar">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
-              className="font-ar text-sm sm:text-base font-bold text-[#B6CDA2] whitespace-nowrap shrink-0"
+              className="font-ar text-sm sm:text-base font-bold text-[#B6CDA2] whitespace-nowrap shrink-0 min-h-[36px] flex items-center"
             >
-              بيان المصحف · Bayan Al-Mushaf
+              <span>بيان المصحف</span>
+              <span className="hidden sm:inline">&nbsp;· Bayan Al-Mushaf</span>
             </button>
 
             <nav className="flex items-center gap-1 sm:gap-2 text-xs shrink-0">
@@ -452,8 +457,12 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('audio-division')}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                onClick={() => {
+                  setDivisionSeedAyahKey('');
+                  setDivisionSeedCustomAudioId('');
+                  setActiveView('audio-division');
+                }}
+                className={`px-2.5 py-1.5 min-h-[36px] rounded-lg font-medium transition-colors whitespace-nowrap ${
                   activeView === 'audio-division'
                     ? 'bg-[#B6CDA2] text-black font-bold'
                     : 'text-stone-300 hover:text-white'
@@ -522,6 +531,7 @@ export default function App() {
             onOpenCreateRecitation={() => setActiveView('recitation-builder')}
             onOpenAudioDivision={(ayahKey) => {
               setDivisionSeedAyahKey(ayahKey);
+              setDivisionSeedCustomAudioId('');
               setActiveView('audio-division');
             }}
           />
@@ -659,12 +669,17 @@ export default function App() {
               onDeletePlaylist={handleDeletePlaylist}
               onStartPlayback={handleStartCustomPlayback}
               activeConfigId={activeRecitationConfig?.id}
+              onDivideCustomAudio={(srcId) => {
+                setDivisionSeedAyahKey('');
+                setDivisionSeedCustomAudioId(srcId);
+                setActiveView('audio-division');
+              }}
             />
           </div>
         )}
 
         {activeView === 'audio-division' && (
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-4 py-4">
+          <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 py-3 sm:py-4">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
@@ -676,6 +691,9 @@ export default function App() {
               chapters={chapters}
               reciters={reciters}
               initialAyahKey={divisionSeedAyahKey}
+              initialCustomAudioId={divisionSeedCustomAudioId}
+              customAudioSources={customAudioSources}
+              onUpdateCustomAudioSources={setCustomAudioSources}
               voiceMappings={voiceMappings}
               onVoiceMappingsChange={setVoiceMappings}
               firebaseUser={firebaseUser}
