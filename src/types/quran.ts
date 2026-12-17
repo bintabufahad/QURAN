@@ -487,6 +487,7 @@ export interface DividedAyahPart {
   label: string;
   wordStart: number;
   wordEnd: number;
+  surahNumber?: number;
   ayahNumber?: number;
   arabicSnippet: string;
   startSec: number;
@@ -499,10 +500,17 @@ export interface DividedAyahPreset {
   id: string;
   name: string;
   scope?: 'ayah' | 'surah';
+  scopeType?: 'ayah' | 'surah' | 'ayah-range' | 'page';
   surah: number;
   ayah: number;
+  startAyah?: number;
+  endAyah?: number;
+  pageStart?: number;
+  pageEnd?: number;
   reciterId: string;
   customAudioId?: string;
+  audioUrl?: string;
+  startOffsetSec?: number;
   orderMode: 'sequential' | 'cumulative' | 'single';
   loopCount: number | 'inf';
   parts: DividedAyahPart[];

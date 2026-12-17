@@ -10,6 +10,7 @@ import {
   CustomAudioSource,
   CustomRecitationConfig,
   CustomVoiceMapping,
+  DividedAyahPreset,
   ReciterProfile,
   SavedLearningWord,
 } from './types/quran';
@@ -74,6 +75,13 @@ export default function App() {
   const [voiceMappings, setVoiceMappings] = useState<CustomVoiceMapping[]>(() =>
     loadVoiceMappings()
   );
+  const [dividedPresets, setDividedPresets] = useState<DividedAyahPreset[]>(() =>
+    loadDividedAyahPresets()
+  );
+  const [preferredDividedPreset, setPreferredDividedPreset] = useState<{
+    presetId: string;
+    nonce: number;
+  } | null>(null);
   const [revisionMasks, setRevisionMasks] = useState<QuarterMaskMap>(() =>
     loadLocalRevisionMasks()
   );
@@ -365,9 +373,58 @@ export default function App() {
     }
   };
 
+  const handleUsePresetInMushaf = useCallback(
+    (preset: DividedAyahPreset) => {
+      const firstPart = preset.parts[0];
+      const targetSurah = firstPart?.surahNumber || preset.surah || 1;
+      const targetAyah =
+        firstPart?.ayahNumber || preset.startAyah || preset.ayah || 1;
+      const targetAyahKey = `${targetSurah}:${targetAyah}`;
+      const fallbackPage =
+        preset.pageStart ||
+        chapters.find((c) => c.id === targetSurah)?.pages?.[0] ||
+        1;
+
+      setPreferredDividedPreset({ presetId: preset.id, nonce: Date.now() });
+      setExternalJump({
+        page: fallbackPage,
+        ayahKey: targetAyahKey,
+        nonce: Date.now(),
+      });
+      setActiveView('dashboard');
+
+      if (!preset.pageStart && targetAyah > 1) {
+        fetch(`/api/surah/${targetSurah}/verses`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            const match = (data?.verses || []).find(
+              (v: {
+                verse_key?: string;
+                page_number?: number;
+                words?: Array<{ v2_page?: number }>;
+              }) => v.verse_key === targetAyahKey
+            );
+            const exactPage =
+              match?.words?.find((w: { v2_page?: number }) => w.v2_page)?.v2_page ||
+              match?.page_number;
+            if (exactPage && exactPage !== fallbackPage) {
+              setExternalJump({
+                page: exactPage,
+                ayahKey: targetAyahKey,
+                nonce: Date.now(),
+              });
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [chapters]
+  );
+
   const handleBackupImported = useCallback(() => {
     setRevisionMasks(loadLocalRevisionMasks());
     setVoiceMappings(loadVoiceMappings());
+    setDividedPresets(loadDividedAyahPresets());
     setSavedPlaylists(loadLocalPlaylists());
     setLearningWords(loadLocalLearningWords());
     if (firebaseUser) {
@@ -518,6 +575,8 @@ export default function App() {
             activePlayingAyahKey={activePlayingAyahKey}
             voiceMappings={voiceMappings}
             customAudioSources={customAudioSources}
+            dividedPresets={dividedPresets}
+            preferredDividedPreset={preferredDividedPreset}
             tarteelEmbedUrl={tarteelEmbedUrl}
             onChangeTarteelEmbedUrl={handleChangeTarteelEmbedUrl}
             revisionMasks={revisionMasks}
@@ -696,6 +755,14 @@ export default function App() {
               onUpdateCustomAudioSources={setCustomAudioSources}
               voiceMappings={voiceMappings}
               onVoiceMappingsChange={setVoiceMappings}
+              dividedPresets={dividedPresets}
+              onDividedPresetsChange={(next, activePresetId) => {
+                setDividedPresets(next);
+                if (activePresetId) {
+                  setPreferredDividedPreset({ presetId: activePresetId, nonce: Date.now() });
+                }
+              }}
+              onUsePresetInMushaf={handleUsePresetInMushaf}
               firebaseUser={firebaseUser}
             />
           </div>
@@ -744,7 +811,7 @@ export default function App() {
         counts={{
           quartersStarted: quartersStartedCount,
           voiceClips: voiceMappings.length,
-          presets: loadDividedAyahPresets().length,
+          presets: dividedPresets.length,
           playlists: savedPlaylists.length,
         }}
       />

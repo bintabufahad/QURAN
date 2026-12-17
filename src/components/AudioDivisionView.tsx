@@ -20,6 +20,7 @@ import {
   ListChecks,
   Layers,
   RotateCcw,
+  BookOpen,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -58,6 +59,9 @@ interface AudioDivisionViewProps {
   onUpdateCustomAudioSources?: (sources: CustomAudioSource[]) => void;
   voiceMappings: CustomVoiceMapping[];
   onVoiceMappingsChange: (next: CustomVoiceMapping[]) => void;
+  dividedPresets?: DividedAyahPreset[];
+  onDividedPresetsChange?: (next: DividedAyahPreset[], activePresetId?: string) => void;
+  onUsePresetInMushaf?: (preset: DividedAyahPreset) => void;
   firebaseUser?: User | null;
 }
 
@@ -189,6 +193,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   onUpdateCustomAudioSources,
   voiceMappings,
   onVoiceMappingsChange,
+  dividedPresets: externalDividedPresets,
+  onDividedPresetsChange,
+  onUsePresetInMushaf,
   firebaseUser = null,
 }) => {
   const parsedSeed = useMemo(() => {
@@ -278,9 +285,18 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const uploadAudioInputRef = useRef<HTMLInputElement | null>(null);
   const uploadVoiceRef = useRef<HTMLInputElement | null>(null);
+  const sessionUploadFileRef = useRef<File | null>(null);
+  const promotingSessionUploadRef = useRef<boolean>(false);
+  const lastAutoSyncedSigRef = useRef<string>('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (externalDividedPresets) {
+      setSavedPresets(externalDividedPresets);
+    }
+  }, [externalDividedPresets]);
 
   const currentChapter = surah ? chapters.find((c) => c.id === surah) || null : null;
   const maxAyahs = currentChapter?.verses_count || 286;
@@ -627,6 +643,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       playerAudioRef.current?.pause();
       voiceAudioRef.current?.pause();
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
       if (recordedPreviewUrl) URL.revokeObjectURL(recordedPreviewUrl);
     };
   }, [recordedPreviewUrl]);
@@ -932,6 +953,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       const newPart: DividedAyahPart = {
         id: `ayah-part-${activeVerse.verse_key}`,
         label: `Ayah ${activeVerse.verse_key}`,
+        surahNumber: Number(activeVerse.verse_key.split(':')[0]) || surah || 1,
         ayahNumber: activeVerse.verse_number,
         wordStart: 1,
         wordEnd: Math.max(1, activeVerse.words.length),
@@ -1216,48 +1238,285 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       const updated = [meta, ...customAudioSources];
       saveCustomAudioMeta(updated);
       onUpdateCustomAudioSources?.(updated);
+      sessionUploadFileRef.current = null;
       setReciterId(`custom:${id}`);
     } else {
+      sessionUploadFileRef.current = pendingUpload.file;
       setReciterId('__session_upload__');
     }
 
     setPendingUpload(null);
   };
 
-  const handleSavePreset = () => {
-    if (parts.length === 0) return;
-    const preset: DividedAyahPreset = {
-      id: `div-${surah || pageStart || 'custom'}-${Date.now()}`,
-      name:
-        presetName.trim() ||
-        `${
+  const promoteSessionUploadToLibrary = useCallback(async (): Promise<string | null> => {
+    const file = sessionUploadFileRef.current;
+    if (!file || promotingSessionUploadRef.current) return null;
+    promotingSessionUploadRef.current = true;
+    try {
+      const id = `custom-${Date.now()}`;
+      await saveAudioBlob(id, file);
+      const ch = surah ? chapters.find((c) => c.id === surah) : undefined;
+      const matchedPageCh =
+        scopeType === 'page' && pageStart
+          ? chapters.find((c) => pageStart >= c.pages[0] && pageStart <= c.pages[1])
+          : undefined;
+
+      const meta: CustomAudioSource = {
+        id,
+        label: uploadedAudioName || file.name.replace(/\.[^.]+$/, ''),
+        fileName: file.name,
+        isLocalUpload: true,
+        scopeType: scopeType === 'ayah' ? 'ayah-range' : scopeType,
+        surah: surah || matchedPageCh?.id,
+        startAyah:
+          scopeType === 'ayah'
+            ? ayah || 1
+            : scopeType === 'ayah-range'
+            ? rangeFromAyah
+            : 1,
+        endAyah:
+          scopeType === 'ayah'
+            ? ayah || 1
+            : scopeType === 'ayah-range'
+            ? rangeToAyah
+            : ch?.verses_count || 1,
+        pageStart: scopeType === 'page' ? pageStart || 1 : ch?.pages[0],
+        pageEnd:
+          scopeType === 'page'
+            ? Math.max(pageStart || 1, pageEnd || pageStart || 1)
+            : ch?.pages[1] || ch?.pages[0],
+      };
+      const updated = [meta, ...customAudioSources];
+      saveCustomAudioMeta(updated);
+      onUpdateCustomAudioSources?.(updated);
+      sessionUploadFileRef.current = null;
+      setReciterId(`custom:${id}`);
+      return id;
+    } catch {
+      return null;
+    } finally {
+      promotingSessionUploadRef.current = false;
+    }
+  }, [
+    surah,
+    ayah,
+    scopeType,
+    pageStart,
+    pageEnd,
+    rangeFromAyah,
+    rangeToAyah,
+    uploadedAudioName,
+    chapters,
+    customAudioSources,
+    onUpdateCustomAudioSources,
+  ]);
+
+  const buildCurrentPresetPayload = useCallback(
+    (presetId: string, customIdOverride?: string): DividedAyahPreset => {
+      const effectiveReciterId = customIdOverride ? `custom:${customIdOverride}` : reciterId || '__custom__';
+      const customAudioId =
+        customIdOverride ||
+        (effectiveReciterId.startsWith('custom:')
+          ? effectiveReciterId.slice('custom:'.length)
+          : undefined);
+      const customMeta = customAudioId
+        ? customAudioSources.find((c) => c.id === customAudioId)
+        : undefined;
+      const reciterMeta = reciters.find((r) => r.id === effectiveReciterId);
+      const sourceLabel =
+        customMeta?.label ||
+        uploadedAudioName ||
+        reciterMeta?.arabicName ||
+        reciterMeta?.name ||
+        'Divided Recitation';
+
+      const scopeBadge =
+        scopeType === 'page' && pageStart
+          ? `p.${pageStart}${pageEnd && pageEnd > pageStart ? `–${pageEnd}` : ''}`
+          : scopeType === 'ayah-range' && surah
+          ? `${surah}:${rangeFromAyah}–${rangeToAyah}`
+          : scopeType === 'ayah' && surah && ayah
+          ? `${surah}:${ayah}`
+          : currentChapter
+          ? currentChapter.name_arabic
+          : '';
+
+      const firstSurah =
+        surah ||
+        parts.find((p) => p.surahNumber)?.surahNumber ||
+        Number(scopeVerses[0]?.verse_key?.split(':')[0]) ||
+        1;
+      const firstAyah =
+        ayah ||
+        parts.find((p) => p.ayahNumber)?.ayahNumber ||
+        scopeVerses[0]?.verse_number ||
+        1;
+
+      const defaultName = `${[sourceLabel, scopeBadge].filter(Boolean).join(' · ')} (${parts.length} ${
+        divisionMethod === 'ayah-by-ayah' ? 'Ayahs' : 'Parts'
+      })`;
+
+      return {
+        id: presetId,
+        name: presetName.trim() || defaultName,
+        scope: scopeType === 'ayah' ? 'ayah' : 'surah',
+        scopeType,
+        surah: firstSurah,
+        ayah: firstAyah,
+        startAyah:
+          scopeType === 'ayah-range'
+            ? rangeFromAyah
+            : scopeVerses[0]?.verse_number || ayah || 1,
+        endAyah:
+          scopeType === 'ayah-range'
+            ? rangeToAyah
+            : scopeVerses[scopeVerses.length - 1]?.verse_number || ayah || 1,
+        pageStart:
           scopeType === 'page' && pageStart
-            ? `Page ${pageStart}${pageEnd && pageEnd > pageStart ? `–${pageEnd}` : ''}`
-            : currentChapter?.name_simple || 'Custom Audio'
-        } (${parts.length} parts)`,
-      scope: scopeType === 'ayah' ? 'ayah' : 'surah',
-      surah: surah || 1,
-      ayah: ayah || 1,
-      reciterId: reciterId || '__custom__',
+            ? pageStart
+            : customMeta?.pageStart || currentChapter?.pages[0],
+        pageEnd:
+          scopeType === 'page' && (pageEnd || pageStart)
+            ? Math.max(pageStart || 1, pageEnd || pageStart || 1)
+            : customMeta?.pageEnd || currentChapter?.pages[1] || currentChapter?.pages[0],
+        reciterId: effectiveReciterId,
+        customAudioId,
+        audioUrl:
+          sourceAudioUrl && !sourceAudioUrl.startsWith('blob:') ? sourceAudioUrl : undefined,
+        startOffsetSec: ayahStartOffset || 0,
+        orderMode,
+        loopCount,
+        parts,
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    [
+      reciterId,
+      customAudioSources,
+      uploadedAudioName,
+      reciters,
+      scopeType,
+      pageStart,
+      pageEnd,
+      surah,
+      ayah,
+      rangeFromAyah,
+      rangeToAyah,
+      currentChapter,
+      parts,
+      divisionMethod,
+      presetName,
+      scopeVerses,
+      sourceAudioUrl,
+      ayahStartOffset,
+      orderMode,
+      loopCount,
+    ]
+  );
+
+  // Auto-save working divisions immediately so switching back to Mushaf NEVER loses them!
+  useEffect(() => {
+    const hasMeaningfulSplit =
+      (scopeType !== 'ayah' && divisionMethod === 'ayah-by-ayah' && parts.length >= 1) ||
+      (scopeType !== 'ayah' && divisionMethod === 'custom-parts' && parts.length > 1) ||
+      (scopeType === 'ayah' && parts.length > 1);
+
+    if (!hasMeaningfulSplit || !sourceAudioUrl) return;
+
+    if (reciterId === '__session_upload__' && sessionUploadFileRef.current) {
+      promoteSessionUploadToLibrary().catch(() => {});
+      return;
+    }
+
+    const sig = JSON.stringify({
+      reciterId,
+      scopeType,
+      surah,
+      ayah,
+      rangeFromAyah,
+      rangeToAyah,
+      pageStart,
+      pageEnd,
       orderMode,
       loopCount,
       parts,
-      updatedAt: new Date().toISOString(),
-    };
+    });
+    if (sig === lastAutoSyncedSigRef.current) return;
+    lastAutoSyncedSigRef.current = sig;
+
+    const cleanSourceKey = (reciterId || 'audio').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const autoId = `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
+    const preset = buildCurrentPresetPayload(autoId);
     const next = saveDividedAyahPreset(preset);
     setSavedPresets(next);
+    onDividedPresetsChange?.(next, preset.id);
+  }, [
+    parts,
+    scopeType,
+    divisionMethod,
+    sourceAudioUrl,
+    reciterId,
+    surah,
+    ayah,
+    rangeFromAyah,
+    rangeToAyah,
+    pageStart,
+    pageEnd,
+    orderMode,
+    loopCount,
+    buildCurrentPresetPayload,
+    promoteSessionUploadToLibrary,
+    onDividedPresetsChange,
+  ]);
+
+  const handleSavePreset = async () => {
+    if (parts.length === 0) return;
+    let promotedId: string | undefined;
+    if (reciterId === '__session_upload__' && sessionUploadFileRef.current) {
+      promotedId = (await promoteSessionUploadToLibrary()) || undefined;
+    }
+    const preset = buildCurrentPresetPayload(
+      `div-${surah || pageStart || 'custom'}-${Date.now()}`,
+      promotedId
+    );
+    const next = saveDividedAyahPreset(preset);
+    setSavedPresets(next);
+    onDividedPresetsChange?.(next, preset.id);
     setPresetName('');
+    setPlayStatus('Saved & synced to Mushaf Reciter bar ✓');
     if (firebaseUser) {
       syncDivisionPresetToCloud(firebaseUser, preset).catch(() => {});
     }
   };
 
+  const handleUseInMushafNow = async () => {
+    if (parts.length === 0) return;
+    stopPlayback();
+    let promotedId: string | undefined;
+    if (reciterId === '__session_upload__' && sessionUploadFileRef.current) {
+      promotedId = (await promoteSessionUploadToLibrary()) || undefined;
+    }
+    const cleanSourceKey = (
+      (promotedId ? `custom:${promotedId}` : reciterId) || 'audio'
+    ).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const autoId = `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
+    const preset = buildCurrentPresetPayload(autoId, promotedId);
+    const next = saveDividedAyahPreset(preset);
+    setSavedPresets(next);
+    onDividedPresetsChange?.(next, preset.id);
+    onUsePresetInMushaf?.(preset);
+  };
+
   const handleLoadPreset = (preset: DividedAyahPreset) => {
     stopPlayback();
-    setScopeType(preset.scope === 'surah' ? 'surah' : 'ayah');
+    setScopeType(preset.scopeType || (preset.scope === 'surah' ? 'surah' : 'ayah'));
     setSurah(preset.surah);
     setAyah(preset.ayah);
-    setReciterId(preset.reciterId);
+    if (preset.startAyah) setRangeFromAyah(preset.startAyah);
+    if (preset.endAyah) setRangeToAyah(preset.endAyah);
+    if (preset.pageStart) setPageStart(preset.pageStart);
+    if (preset.pageEnd) setPageEnd(preset.pageEnd);
+    setReciterId(preset.customAudioId ? `custom:${preset.customAudioId}` : preset.reciterId);
     setOrderMode(preset.orderMode);
     setLoopCount(preset.loopCount);
     window.setTimeout(() => {
@@ -2497,6 +2756,18 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                       </span>
                     </button>
 
+                    {parts.length > 0 && onUsePresetInMushaf && (
+                      <button
+                        type="button"
+                        onClick={handleUseInMushafNow}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border-2 border-emerald-800 bg-[#EEF4DF] hover:bg-[#B6CDA2] text-emerald-950"
+                        title="Save and immediately use this divided audio inside the Mushaf Reciter player"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Use in Mushaf</span>
+                      </button>
+                    )}
+
                     {(parts.length > 1 || (divisionMethod === 'ayah-by-ayah' && parts.length > 0)) && (
                       <button
                         type="button"
@@ -2924,13 +3195,32 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                         {p.parts.length} parts · {p.orderMode}
                       </div>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setSavedPresets(deleteDividedAyahPreset(p.id))}
-                      className="p-1 rounded border border-red-200 bg-white text-red-700 hover:bg-red-50"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onUsePresetInMushaf && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopPlayback();
+                            onUsePresetInMushaf(p);
+                          }}
+                          className="px-2 py-1 rounded border border-emerald-700 bg-[#EEF4DF] text-emerald-950 font-bold text-[10.5px] hover:bg-[#B6CDA2]"
+                          title="Open and play this divided audio in Mushaf"
+                        >
+                          Mushaf ↗
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = deleteDividedAyahPreset(p.id);
+                          setSavedPresets(next);
+                          onDividedPresetsChange?.(next);
+                        }}
+                        className="p-1 rounded border border-red-200 bg-white text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2989,6 +3279,19 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             <span>Next Ayah</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
+
+          {parts.length > 0 && onUsePresetInMushaf && (
+            <button
+              type="button"
+              onClick={handleUseInMushafNow}
+              className="min-h-[40px] px-2.5 py-1.5 rounded-xl border-2 border-emerald-800 bg-[#EEF4DF] font-bold text-emerald-950 hover:bg-[#B6CDA2] inline-flex items-center gap-1"
+              title="Open and use these divided parts in the Mushaf Reciter player"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Use in Mushaf</span>
+              <span className="sm:hidden">Mushaf</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
