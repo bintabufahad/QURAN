@@ -15,14 +15,11 @@ import {
   SavedLearningWord,
 } from './types/quran';
 import { MushafDashboard, DashboardLayoutMode } from './components/MushafDashboard';
-import { RecitationBuilder } from './components/RecitationBuilder';
 import { RecitationPlayerBar } from './components/RecitationPlayerBar';
-import { ResearchMatrixView } from './components/ResearchMatrixView';
 import { AudioDivisionView } from './components/AudioDivisionView';
 import { HizbRevisionView } from './components/HizbRevisionView';
 import { TarteelModeView } from './components/TarteelModeView';
-import { LearningFolderView } from './components/LearningFolderView';
-import { VocabularyView } from './components/VocabularyView';
+import { VocabularyView, VocabTab } from './components/VocabularyView';
 import { StorageBackupModal } from './components/StorageBackupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { PistachioParticles } from './components/PistachioParticles';
@@ -57,13 +54,14 @@ type ActiveView =
   | 'dashboard'
   | 'revision'
   | 'vocabulary'
-  | 'learning-folder'
-  | 'recitation-builder'
-  | 'audio-division'
-  | 'sources';
+  | 'audio-division';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('dashboard');
+  const [vocabInitialTab, setVocabInitialTab] = useState<VocabTab>('particles');
+  const [vocabTabNonce, setVocabTabNonce] = useState<number>(0);
+  const [studioInitialTab, setStudioInitialTab] = useState<'divide' | 'voice' | 'builder'>('divide');
+  const [studioTabNonce, setStudioTabNonce] = useState<number>(0);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [reciters, setReciters] = useState<ReciterProfile[]>([]);
   const [savedPlaylists, setSavedPlaylists] = useState<CustomRecitationConfig[]>(() =>
@@ -486,7 +484,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveView('vocabulary')}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap font-mono-tabular ${
                   activeView === 'vocabulary'
                     ? 'bg-[#B6CDA2] text-black font-bold'
                     : 'text-stone-300 hover:text-white'
@@ -496,31 +494,11 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('learning-folder')}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap font-mono-tabular ${
-                  activeView === 'learning-folder'
-                    ? 'bg-[#B6CDA2] text-black font-bold'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                مجلد التعلم{learningWords.length > 0 ? ` (${learningWords.length})` : ''}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('recitation-builder')}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                  activeView === 'recitation-builder'
-                    ? 'bg-[#B6CDA2] text-black font-bold'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                إنشاء تلاوة
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   setDivisionSeedAyahKey('');
                   setDivisionSeedCustomAudioId('');
+                  setStudioInitialTab('divide');
+                  setStudioTabNonce((n) => n + 1);
                   setActiveView('audio-division');
                 }}
                 className={`px-2.5 py-1.5 min-h-[36px] rounded-lg font-medium transition-colors whitespace-nowrap ${
@@ -529,18 +507,7 @@ export default function App() {
                     : 'text-stone-300 hover:text-white'
                 }`}
               >
-                تقسيم الصوت
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('sources')}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                  activeView === 'sources'
-                    ? 'bg-[#B6CDA2] text-black font-bold'
-                    : 'text-stone-300 hover:text-white'
-                }`}
-              >
-                المصادر
+                تقسيم الصوت والتلاوة
               </button>
 
               <button
@@ -589,12 +556,22 @@ export default function App() {
             learningWords={learningWords}
             onSaveLearningWord={handleSaveLearningWord}
             onRemoveLearningWord={handleRemoveLearningWord}
-            onOpenLearningFolder={() => setActiveView('learning-folder')}
+            onOpenLearningFolder={() => {
+              setVocabInitialTab('learning-folder');
+              setVocabTabNonce((n) => n + 1);
+              setActiveView('vocabulary');
+            }}
             externalJump={externalJump}
-            onOpenCreateRecitation={() => setActiveView('recitation-builder')}
+            onOpenCreateRecitation={() => {
+              setStudioInitialTab('builder');
+              setStudioTabNonce((n) => n + 1);
+              setActiveView('audio-division');
+            }}
             onOpenAudioDivision={(ayahKey) => {
               setDivisionSeedAyahKey(ayahKey);
               setDivisionSeedCustomAudioId('');
+              setStudioInitialTab('divide');
+              setStudioTabNonce((n) => n + 1);
               setActiveView('audio-division');
             }}
           />
@@ -629,56 +606,14 @@ export default function App() {
           <div className="relative z-10">
             <VocabularyView
               chapters={chapters}
-              onJumpToMushaf={(surah, ayah, wordIndex) => {
-                const fallbackPage = chapters.find((c) => c.id === surah)?.pages?.[0] || 1;
-                setExternalJump({
-                  page: fallbackPage,
-                  ayahKey: `${surah}:${ayah}`,
-                  wordIndex,
-                  nonce: Date.now(),
-                });
-                setActiveView('dashboard');
-                fetch(`/api/surah/${surah}/verses`)
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then((d) => {
-                    const match = (d?.verses || []).find(
-                      (v: { verse_key?: string; page_number?: number; words?: Array<{ v2_page?: number }> }) =>
-                        v.verse_key === `${surah}:${ayah}`
-                    );
-                    const exactPage =
-                      match?.words?.find((w: { v2_page?: number }) => w.v2_page)?.v2_page ||
-                      match?.page_number;
-                    if (exactPage && exactPage !== fallbackPage) {
-                      setExternalJump({
-                        page: exactPage,
-                        ayahKey: `${surah}:${ayah}`,
-                        wordIndex,
-                        nonce: Date.now(),
-                      });
-                    }
-                  })
-                  .catch(() => {});
-              }}
-            />
-          </div>
-        )}
-
-        {activeView === 'learning-folder' && (
-          <div className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-5 py-4">
-            <button
-              type="button"
-              onClick={() => setActiveView('dashboard')}
-              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
-            >
-              ← العودة للمصحف
-            </button>
-            <LearningFolderView
-              words={learningWords}
-              chapters={chapters}
-              onSaveOrUpdateWord={handleSaveLearningWord}
-              onRemoveWord={handleRemoveLearningWord}
-              onJumpToMushafWord={(surah, ayah, wordIndex, pageNumber) => {
-                const fallbackPage = pageNumber || chapters.find((c) => c.id === surah)?.pages?.[0] || 1;
+              learningWords={learningWords}
+              onSaveLearningWord={handleSaveLearningWord}
+              onRemoveLearningWord={handleRemoveLearningWord}
+              initialTab={vocabInitialTab}
+              initialTabNonce={vocabTabNonce}
+              onJumpToMushaf={(surah, ayah, wordIndex, pageNumber) => {
+                const fallbackPage =
+                  pageNumber || chapters.find((c) => c.id === surah)?.pages?.[0] || 1;
                 setExternalJump({
                   page: fallbackPage,
                   ayahKey: `${surah}:${ayah}`,
@@ -713,34 +648,6 @@ export default function App() {
           </div>
         )}
 
-        {activeView === 'recitation-builder' && (
-          <div className="relative z-10 max-w-[1440px] mx-auto px-4 py-4">
-            <button
-              type="button"
-              onClick={() => setActiveView('dashboard')}
-              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
-            >
-              ← العودة للمصحف
-            </button>
-            <RecitationBuilder
-              chapters={chapters}
-              reciters={reciters}
-              customAudioSources={customAudioSources}
-              onUpdateCustomAudioSources={setCustomAudioSources}
-              savedPlaylists={savedPlaylists}
-              onSavePlaylist={handleSavePlaylist}
-              onDeletePlaylist={handleDeletePlaylist}
-              onStartPlayback={handleStartCustomPlayback}
-              activeConfigId={activeRecitationConfig?.id}
-              onDivideCustomAudio={(srcId) => {
-                setDivisionSeedAyahKey('');
-                setDivisionSeedCustomAudioId(srcId);
-                setActiveView('audio-division');
-              }}
-            />
-          </div>
-        )}
-
         {activeView === 'audio-division' && (
           <div
             className={`w-full max-w-[1440px] mx-auto px-1.5 sm:px-3 py-1.5 sm:py-2 flex flex-col overflow-hidden ${
@@ -752,6 +659,8 @@ export default function App() {
               reciters={reciters}
               initialAyahKey={divisionSeedAyahKey}
               initialCustomAudioId={divisionSeedCustomAudioId}
+              initialStudioTab={studioInitialTab}
+              initialTabNonce={studioTabNonce}
               customAudioSources={customAudioSources}
               onUpdateCustomAudioSources={setCustomAudioSources}
               voiceMappings={voiceMappings}
@@ -768,24 +677,13 @@ export default function App() {
                 }
               }}
               onUsePresetInMushaf={handleUsePresetInMushaf}
+              savedPlaylists={savedPlaylists}
+              onSavePlaylist={handleSavePlaylist}
+              onDeletePlaylist={handleDeletePlaylist}
+              onStartPlaylistPlayback={handleStartCustomPlayback}
+              activePlaylistConfigId={activeRecitationConfig?.id}
               onBackToMushaf={() => setActiveView('dashboard')}
               firebaseUser={firebaseUser}
-            />
-          </div>
-        )}
-
-        {activeView === 'sources' && (
-          <div className="relative z-10 max-w-[1440px] mx-auto px-4 py-4">
-            <button
-              type="button"
-              onClick={() => setActiveView('dashboard')}
-              className="mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
-            >
-              ← العودة للمصحف
-            </button>
-            <ResearchMatrixView
-              reciters={reciters}
-              onNavigateToLab={() => setActiveView('dashboard')}
             />
           </div>
         )}

@@ -984,5 +984,56 @@ export function createApp(): express.Express {
     res.json({ playlists: filtered });
   });
 
+  const ALLOWED_AUDIO_HOSTS = [
+    'everyayah.com',
+    'mp3quran.net',
+    'audio.qurancdn.com',
+    'verses.quran.foundation',
+    'download.quranicaudio.com',
+    'cdn.islamic.network',
+  ];
+
+  app.get('/api/audio-proxy', async (req, res) => {
+    const rawUrl = String(req.query.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter' });
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid audio URL' });
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      res.status(403).json({ error: 'Only HTTPS audio URLs are permitted' });
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isAllowed = ALLOWED_AUDIO_HOSTS.some(
+      (allowed) => host === allowed || host.endsWith(`.${allowed}`)
+    );
+    if (!isAllowed) {
+      res.status(403).json({ error: 'Host not allowlisted for audio proxy' });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(parsed.toString());
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: `Upstream audio returned HTTP ${upstream.status}` });
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
+      const arrBuf = await upstream.arrayBuffer();
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(Buffer.from(arrBuf));
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Failed to proxy audio' });
+    }
+  });
+
   return app;
 }

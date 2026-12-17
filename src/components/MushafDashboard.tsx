@@ -49,7 +49,16 @@ import { WordRootModal } from './WordRootModal';
 import { CustomMushafView } from './CustomMushafView';
 import { TarteelModeView } from './TarteelModeView';
 import { HizbRevisionView } from './HizbRevisionView';
-import { findMatchingVoiceMapping, getVoiceMappingAudioUrl } from '../utils/audioDivisionStore';
+import {
+  findMatchingVoiceMapping,
+  getVoiceMappingAudioUrl,
+  loadDividedAyahPresets,
+} from '../utils/audioDivisionStore';
+import {
+  decodeAudioBufferForUrl,
+  DividedSliceHandle,
+  playBufferSlice,
+} from '../utils/dividedAudioEngine';
 import { getAudioBlobUrl, loadCustomAudioMeta } from '../utils/customAudioStore';
 import {
   deletePageAnnotation,
@@ -546,6 +555,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   const rangeRepeatRef = useRef<RepeatCount>(rangeRepeat);
   const stepCompletingRef = useRef(false);
   const dividedPollRef = useRef<number | null>(null);
+  const dividedSliceHandleRef = useRef<DividedSliceHandle | null>(null);
   const dividedRunIdRef = useRef<number>(0);
   const dividedPausedRef = useRef<boolean>(false);
   const inDividedGapRef = useRef<boolean>(false);
@@ -1567,6 +1577,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     dividedRunIdRef.current += 1;
     dividedPausedRef.current = false;
     inDividedGapRef.current = false;
+    dividedSliceHandleRef.current?.stop();
+    dividedSliceHandleRef.current = null;
     if (dividedPollRef.current !== null) {
       window.clearInterval(dividedPollRef.current);
       dividedPollRef.current = null;
@@ -1735,6 +1747,42 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         }
       }
 
+      // Primary path: Sample-accurate Web Audio AudioBufferSourceNode slice playback
+      const decodedBuffer = await decodeAudioBufferForUrl(url);
+      if (dividedRunIdRef.current !== runId) return;
+
+      if (decodedBuffer && decodedBuffer.duration > 0.05) {
+        const safeStart = Math.max(0, Math.min(decodedBuffer.duration - 0.1, startAbsSec));
+        const safeEnd = Math.max(safeStart + 0.1, Math.min(decodedBuffer.duration, endAbsSec));
+        if (safeEnd <= safeStart + 0.03) return;
+
+        audioRef.current?.pause();
+        const handle = await playBufferSlice(
+          decodedBuffer,
+          safeStart,
+          safeEnd,
+          () => dividedRunIdRef.current !== runId,
+          () => dividedPausedRef.current,
+          {
+            onPlayStateChange: (playing) => {
+              if (playing && dividedRunIdRef.current === runId) {
+                dividedPausedRef.current = false;
+                setIsPausedAudio(false);
+                setIsPlaying(true);
+                setIsBufferingAudio(false);
+              }
+            },
+          }
+        );
+        dividedSliceHandleRef.current = handle;
+        await handle.done;
+        if (dividedSliceHandleRef.current === handle) {
+          dividedSliceHandleRef.current = null;
+        }
+        return;
+      }
+
+      // Fallback path: Hardened HTMLAudioElement with post-play() re-seek check
       const ensureDividedAudioEl = async (forceRecreate = false): Promise<HTMLAudioElement | null> => {
         let el = audioRef.current;
         if (forceRecreate || !el || activeDividedSourceKeyRef.current !== sourceKey || !el.src) {
@@ -1924,6 +1972,13 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
                 return;
               }
               playStartedAt = performance.now();
+              if (safeStart > 0.25 && Math.abs(activeAudio.currentTime - safeStart) > 0.6) {
+                try {
+                  activeAudio.currentTime = safeStart;
+                } catch {
+                  // ignore
+                }
+              }
               dividedPausedRef.current = false;
               setIsPausedAudio(false);
               setIsPlaying(true);
@@ -2080,7 +2135,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       // Path -2: Divided Audio Preset (`divided:<presetId>`)
       if (chosenId.startsWith('divided:')) {
         const presetId = chosenId.slice('divided:'.length);
-        const preset = dividedPresets.find((p) => p.id === presetId);
+        const preset =
+          dividedPresets.find((p) => p.id === presetId) ||
+          loadDividedAyahPresets().find((p) => p.id === presetId);
         if (!preset || preset.parts.length === 0) {
           setIsPlaying(false);
           setIsBufferingAudio(false);
@@ -2501,7 +2558,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       const chosenId = reciterIdOverride || selectedReciterId;
       if (chosenId.startsWith('divided:')) {
         const presetId = chosenId.slice('divided:'.length);
-        const preset = dividedPresets.find((p) => p.id === presetId);
+        const preset =
+          dividedPresets.find((p) => p.id === presetId) ||
+          loadDividedAyahPresets().find((p) => p.id === presetId);
         if (preset && preset.parts.length > 0) {
           const perAyahParts = preset.parts.filter((p) => typeof p.ayahNumber === 'number');
           if (!customRangeActive || perAyahParts.length === 0 || preset.scope === 'ayah') {
@@ -2550,14 +2609,18 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   );
 
   const togglePlaySelectedAyah = () => {
-    if (isPlaying && audioRef.current) {
+    if (isPlaying && (dividedSliceHandleRef.current || audioRef.current)) {
       dividedPausedRef.current = true;
-      audioRef.current.pause();
+      dividedSliceHandleRef.current?.pause();
+      audioRef.current?.pause();
       setIsPlaying(false);
       setIsPausedAudio(true);
     } else if (
       isPausedAudio &&
-      (dividedRunIdRef.current > 0 || loopStateRef.current !== null || activePlayTargetRef.current !== null)
+      (dividedRunIdRef.current > 0 ||
+        dividedSliceHandleRef.current !== null ||
+        loopStateRef.current !== null ||
+        activePlayTargetRef.current !== null)
     ) {
       const target = activePlayTargetRef.current;
       const singleTargetChanged =
@@ -2575,6 +2638,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       dividedPausedRef.current = false;
       setIsPausedAudio(false);
       if (inDividedGapRef.current) {
+        setIsPlaying(true);
+      } else if (dividedSliceHandleRef.current) {
+        dividedSliceHandleRef.current.resume();
         setIsPlaying(true);
       } else if (audioRef.current && audioRef.current.src && !audioRef.current.ended) {
         audioRef.current
@@ -2608,7 +2674,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       setCustomRangeActive(false);
       setShowRangePopover(false);
       const pid = newReciterId.slice('divided:'.length);
-      const preset = dividedPresets.find((p) => p.id === pid);
+      const preset =
+        dividedPresets.find((p) => p.id === pid) ||
+        loadDividedAyahPresets().find((p) => p.id === pid);
       if (preset) {
         const firstPart = preset.parts[0];
         const targetS = firstPart?.surahNumber || preset.surah || 1;

@@ -8,11 +8,13 @@ import {
   ChevronUp,
   BookOpen,
   Layers,
+  FolderOpen,
   X,
 } from 'lucide-react';
 import {
   Chapter,
   NounVocabCategory,
+  SavedLearningWord,
   VocabNounItem,
   VocabParticleItem,
   VocabRootItem,
@@ -20,15 +22,21 @@ import {
   VocabularyCatalogPayload,
   WordRootSection,
 } from '../types/quran';
+import { LearningFolderView } from './LearningFolderView';
 import { TranslationWithFootnotes } from './TranslationWithFootnotes';
 import { fetchVerseTranslations, VerseTranslationsPayload } from '../utils/verseTranslationsClient';
 
+export type VocabTab = 'particles' | 'verbs' | 'nouns' | 'roots' | 'learning-folder';
+
 interface VocabularyViewProps {
   chapters: Chapter[];
-  onJumpToMushaf: (surah: number, ayah: number, wordIndex?: number) => void;
+  onJumpToMushaf: (surah: number, ayah: number, wordIndex?: number, pageNumber?: number) => void;
+  learningWords?: SavedLearningWord[];
+  onSaveLearningWord?: (word: SavedLearningWord) => void;
+  onRemoveLearningWord?: (wordId: string) => void;
+  initialTab?: VocabTab;
+  initialTabNonce?: number;
 }
-
-type VocabTab = 'particles' | 'verbs' | 'nouns' | 'roots';
 type NounSectionTab = 'ADJ' | 'PARTICIPLES' | 'VN' | 'LOC_T' | 'PN' | 'PRON_GROUP' | 'N';
 
 const VERB_FORM_LABELS: Record<string, { ar: string; roman: string }> = {
@@ -106,17 +114,31 @@ interface SelectedInspection {
   error?: string;
 }
 
+const EMPTY_LEARNING_WORDS: SavedLearningWord[] = [];
+const NOOP_WORD = () => {};
+
 export const VocabularyView: React.FC<VocabularyViewProps> = ({
   chapters,
   onJumpToMushaf,
+  learningWords = EMPTY_LEARNING_WORDS,
+  onSaveLearningWord = NOOP_WORD,
+  onRemoveLearningWord = NOOP_WORD,
+  initialTab = 'particles',
+  initialTabNonce = 0,
 }) => {
   const [catalog, setCatalog] = useState<VocabularyCatalogPayload | null>(cachedCatalogMemory);
   const [loadingCatalog, setLoadingCatalog] = useState(!cachedCatalogMemory);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<VocabTab>('particles');
+  const [activeTab, setActiveTab] = useState<VocabTab>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(100);
+
+  useEffect(() => {
+    if (initialTabNonce > 0) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabNonce]);
 
   // Particles filter
   const [selectedParticleCat, setSelectedParticleCat] = useState<string>('ALL');
@@ -608,33 +630,9 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
       .filter((sec) => sec.occurrences.length > 0);
   }, [inspection, occurrenceFilter, chapterMap]);
 
-  if (loadingCatalog) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-16 flex flex-col items-center justify-center gap-3 text-stone-700">
-        <Loader2 className="w-7 h-7 animate-spin text-emerald-800" />
-        <p className="text-sm font-bold text-emerald-950">
-          جاري فهرسة مفردات القرآن الكريم (الحروف والأفعال والأسماء والجذور)…
-        </p>
-        <p className="text-xs text-stone-500">
-          Indexing all Quranic particles, verbs (Forms I–X), nouns &amp; roots from the Corpus…
-        </p>
-      </div>
-    );
-  }
-
-  if (catalogError || !catalog) {
-    return (
-      <div className="max-w-3xl mx-auto px-4 py-12">
-        <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900">
-          {catalogError || 'Unable to load Quranic vocabulary catalog.'}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-4">
-      {/* Header & 4 Main Categories */}
+      {/* Header & 5 Categories (including مجلد التعلم) */}
       <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 sm:p-4 space-y-3 shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
@@ -643,13 +641,21 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
               <span>Quranic Vocabulary · مفردات القرآن</span>
             </h1>
             <p className="text-xs text-stone-600 mt-0.5">
-              {catalog.summary.particleTypes.toLocaleString()} Particles ({catalog.summary.particleOccurrences.toLocaleString()})
-              {' · '}
-              {catalog.summary.verbLemmas.toLocaleString()} Verbs ({catalog.summary.verbOccurrences.toLocaleString()})
-              {' · '}
-              {catalog.summary.nounLemmas.toLocaleString()} Nouns ({catalog.summary.nounOccurrences.toLocaleString()})
-              {' · '}
-              {catalog.summary.rootCount.toLocaleString()} Roots
+              {catalog ? (
+                <>
+                  {catalog.summary.particleTypes.toLocaleString()} Particles ({catalog.summary.particleOccurrences.toLocaleString()})
+                  {' · '}
+                  {catalog.summary.verbLemmas.toLocaleString()} Verbs ({catalog.summary.verbOccurrences.toLocaleString()})
+                  {' · '}
+                  {catalog.summary.nounLemmas.toLocaleString()} Nouns ({catalog.summary.nounOccurrences.toLocaleString()})
+                  {' · '}
+                  {catalog.summary.rootCount.toLocaleString()} Roots
+                  {' · '}
+                  {learningWords.length} Saved
+                </>
+              ) : (
+                `${learningWords.length} Saved Words in Learning Folder`
+              )}
             </p>
           </div>
 
@@ -659,24 +665,29 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                 {
                   id: 'particles',
                   ar: 'الحروف',
-                  count: catalog.summary.particleTypes,
+                  count: catalog?.summary.particleTypes ?? null,
                 },
                 {
                   id: 'verbs',
                   ar: 'الأفعال',
-                  count: catalog.summary.verbLemmas,
+                  count: catalog?.summary.verbLemmas ?? null,
                 },
                 {
                   id: 'nouns',
                   ar: 'الأسماء',
-                  count: catalog.summary.nounLemmas,
+                  count: catalog?.summary.nounLemmas ?? null,
                 },
                 {
                   id: 'roots',
                   ar: 'الجذور',
-                  count: catalog.summary.rootCount,
+                  count: catalog?.summary.rootCount ?? null,
                 },
-              ] as Array<{ id: VocabTab; ar: string; count: number }>
+                {
+                  id: 'learning-folder',
+                  ar: 'مجلد التعلم',
+                  count: learningWords.length,
+                },
+              ] as Array<{ id: VocabTab; ar: string; count: number | null }>
             ).map((t) => {
               const active = activeTab === t.id;
               return (
@@ -693,17 +704,21 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
                       : 'bg-[#FCF9F0] border-[#B6CDA2]/70 text-stone-800 hover:bg-[#B6CDA2]/25'
                   }`}
                 >
+                  {t.id === 'learning-folder' && <FolderOpen className="w-3.5 h-3.5 text-emerald-800 shrink-0" />}
                   <span>{t.ar}</span>
-                  <span className="font-mono-tabular text-[11px] opacity-75">
-                    ({t.count.toLocaleString()})
-                  </span>
+                  {t.count !== null && (
+                    <span className="font-mono-tabular text-[11px] opacity-75">
+                      ({t.count.toLocaleString()})
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Sub-Filters + Search Bar */}
+        {/* Sub-Filters + Search Bar (for Corpus tabs once catalog is loaded) */}
+        {activeTab !== 'learning-folder' && catalog && (
         <div className="pt-2.5 border-t border-[#B6CDA2]/50 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="relative flex-1 max-w-md">
@@ -980,9 +995,33 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
 
-      {/* Main Split Workspace: Vocabulary Grid + Verse Occurrences Drawer */}
+      {/* Main Content Area: Learning Folder OR Vocabulary Grid + Occurrences Drawer */}
+      {activeTab === 'learning-folder' ? (
+        <LearningFolderView
+          words={learningWords}
+          chapters={chapters}
+          onSaveOrUpdateWord={onSaveLearningWord}
+          onRemoveWord={onRemoveLearningWord}
+          onJumpToMushafWord={onJumpToMushaf}
+        />
+      ) : loadingCatalog ? (
+        <div className="rounded-xl border border-[#B6CDA2] bg-white px-4 py-16 flex flex-col items-center justify-center gap-3 text-stone-700">
+          <Loader2 className="w-7 h-7 animate-spin text-emerald-800" />
+          <p className="text-sm font-bold text-emerald-950">
+            جاري فهرسة مفردات القرآن الكريم (الحروف والأفعال والأسماء والجذور)…
+          </p>
+          <p className="text-xs text-stone-500">
+            Indexing all Quranic particles, verbs (Forms I–X), nouns &amp; roots from the Corpus…
+          </p>
+        </div>
+      ) : catalogError || !catalog ? (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-900">
+          {catalogError || 'Unable to load Quranic vocabulary catalog.'}
+        </div>
+      ) : (
       <div
         className={`grid gap-4 items-start ${
           inspection ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'
@@ -1626,6 +1665,7 @@ export const VocabularyView: React.FC<VocabularyViewProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

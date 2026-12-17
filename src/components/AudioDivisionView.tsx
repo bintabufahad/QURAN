@@ -25,6 +25,7 @@ import {
   Layers,
   RotateCcw,
   BookOpen,
+  Music2,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -32,6 +33,7 @@ import {
   AyahLinguisticsResponse,
   Chapter,
   CustomAudioSource,
+  CustomRecitationConfig,
   CustomVoiceMapping,
   DividedAyahPart,
   DividedAyahPreset,
@@ -39,6 +41,12 @@ import {
   ReciterProfile,
   WordMorphology,
 } from '../types/quran';
+import { RecitationBuilder } from './RecitationBuilder';
+import {
+  decodeAudioBufferForUrl,
+  DividedSliceHandle,
+  playBufferSlice,
+} from '../utils/dividedAudioEngine';
 import {
   deleteDividedAyahPreset,
   deleteVoiceMapping,
@@ -64,6 +72,8 @@ interface AudioDivisionViewProps {
   reciters: ReciterProfile[];
   initialAyahKey?: string;
   initialCustomAudioId?: string;
+  initialStudioTab?: 'divide' | 'voice' | 'builder';
+  initialTabNonce?: number;
   customAudioSources?: CustomAudioSource[];
   onUpdateCustomAudioSources?: (sources: CustomAudioSource[]) => void;
   voiceMappings: CustomVoiceMapping[];
@@ -71,6 +81,11 @@ interface AudioDivisionViewProps {
   dividedPresets?: DividedAyahPreset[];
   onDividedPresetsChange?: (next: DividedAyahPreset[], activePresetId?: string) => void;
   onUsePresetInMushaf?: (preset: DividedAyahPreset, autoPlay?: boolean) => void;
+  savedPlaylists?: CustomRecitationConfig[];
+  onSavePlaylist?: (config: CustomRecitationConfig) => Promise<void>;
+  onDeletePlaylist?: (id: string) => Promise<void>;
+  onStartPlaylistPlayback?: (config: CustomRecitationConfig, startSegmentIdx?: number) => void;
+  activePlaylistConfigId?: string;
   onBackToMushaf?: () => void;
   firebaseUser?: User | null;
 }
@@ -103,6 +118,9 @@ interface PendingUploadDraft {
 
 const PART_REPEAT_PRESETS: RepeatChoice[] = [1, 3, 5, 10, 20, 50, 'inf'];
 const EMPTY_CUSTOM_SOURCES: CustomAudioSource[] = [];
+const EMPTY_PLAYLISTS: CustomRecitationConfig[] = [];
+const NOOP_ASYNC = async () => {};
+const NOOP = () => {};
 
 function formatSec(sec: number): string {
   const safe = Math.max(0, Number(sec) || 0);
@@ -201,6 +219,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   reciters,
   initialAyahKey = '',
   initialCustomAudioId = '',
+  initialStudioTab = 'divide',
+  initialTabNonce = 0,
   customAudioSources = EMPTY_CUSTOM_SOURCES,
   onUpdateCustomAudioSources,
   voiceMappings,
@@ -208,6 +228,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   dividedPresets: externalDividedPresets,
   onDividedPresetsChange,
   onUsePresetInMushaf,
+  savedPlaylists = EMPTY_PLAYLISTS,
+  onSavePlaylist = NOOP_ASYNC,
+  onDeletePlaylist = NOOP_ASYNC,
+  onStartPlaylistPlayback = NOOP,
+  activePlaylistConfigId,
   onBackToMushaf,
   firebaseUser = null,
 }) => {
@@ -279,8 +304,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [presetName, setPresetName] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
 
-  // Viewport-Fit Layout & Tactile Feedback states
-  const [mobileStudioTab, setMobileStudioTab] = useState<'divide' | 'voice'>('divide');
+  // Unified 3-Tab Studio State & Tactile Feedback
+  const [studioTab, setStudioTab] = useState<'divide' | 'voice' | 'builder'>(initialStudioTab);
   const [isSetupOpen, setIsSetupOpen] = useState<boolean>(
     !(initialCustomAudioId || (initialAyahKey && initialAyahKey.includes(':')))
   );
@@ -312,6 +337,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const playerAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeSrcUrlRef = useRef<string | null>(null);
+  const activeSliceHandleRef = useRef<DividedSliceHandle | null>(null);
+  const activeDecodedBufferRef = useRef<{ url: string; buffer: AudioBuffer } | null>(null);
+  const preservingLoadedPartsRef = useRef<DividedAyahPart[] | null>(null);
+  const currentPlaySecRef = useRef<number>(0);
+  currentPlaySecRef.current = currentPlaySec;
   const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const backupIntervalRef = useRef<number | null>(null);
@@ -333,6 +363,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (initialTabNonce > 0) {
+      setStudioTab(initialStudioTab);
+    }
+  }, [initialStudioTab, initialTabNonce]);
 
   const scheduleTimer = useCallback((fn: () => void, ms: number) => {
     const id = window.setTimeout(fn, ms);
@@ -658,12 +694,45 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     };
   }, [reciterId, scopeType, surah, ayah, reciters, customAudioSources, scopeVerses]);
 
+  // Pre-decode current source AudioBuffer so sample-accurate cutting & exact duration work everywhere
+  useEffect(() => {
+    if (!sourceAudioUrl) {
+      activeDecodedBufferRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    decodeAudioBufferForUrl(sourceAudioUrl)
+      .then((buf) => {
+        if (cancelled || !buf) return;
+        activeDecodedBufferRef.current = { url: sourceAudioUrl, buffer: buf };
+        if (buf.duration > 0) {
+          const relDur = Number(Math.max(0, buf.duration - ayahStartOffset).toFixed(2));
+          if (relDur > 0) {
+            setAudioDuration((prev) =>
+              prev <= 0 || Math.abs(prev - relDur) > 0.25 ? relDur : prev
+            );
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sourceAudioUrl, ayahStartOffset]);
+
   // Build initial single/split parts in Single-Ayah word mode
   useEffect(() => {
     if (scopeType !== 'ayah') return;
     const words = ayahData?.words || [];
     if (words.length === 0) {
-      setParts([]);
+      if (!preservingLoadedPartsRef.current) {
+        setParts([]);
+      }
+      return;
+    }
+    if (preservingLoadedPartsRef.current) {
+      setParts(preservingLoadedPartsRef.current);
+      preservingLoadedPartsRef.current = null;
       return;
     }
     setParts((prev) =>
@@ -685,6 +754,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       playRunIdRef.current++;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (backupIntervalRef.current) window.clearInterval(backupIntervalRef.current);
+      activeSliceHandleRef.current?.stop();
+      activeSliceHandleRef.current = null;
       playerAudioRef.current?.pause();
       voiceAudioRef.current?.pause();
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
@@ -722,6 +793,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       playRunIdRef.current += 1;
       pausedGateRef.current = false;
       resumeWatcherRef.current = null;
+      activeSliceHandleRef.current?.stop();
+      activeSliceHandleRef.current = null;
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -751,6 +824,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         }
       }
       if (resetCursor) {
+        currentPlaySecRef.current = 0;
         setCurrentPlaySec(0);
       }
       setIsPlayingSeq(false);
@@ -765,6 +839,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const pausePlayback = useCallback(() => {
     pausedGateRef.current = true;
+    activeSliceHandleRef.current?.pause();
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -786,7 +861,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setIsPausedSeq(false);
     setIsPlayingSeq(true);
     setPlayStatus(null);
-    if (voiceAudioRef.current && voiceAudioRef.current.src && !voiceAudioRef.current.ended) {
+    if (activeSliceHandleRef.current) {
+      activeSliceHandleRef.current.resume();
+    } else if (voiceAudioRef.current && voiceAudioRef.current.src && !voiceAudioRef.current.ended) {
       voiceAudioRef.current.play().catch(() => {});
     } else if (playerAudioRef.current && !playerAudioRef.current.ended) {
       playerAudioRef.current.play().catch(() => {});
@@ -805,7 +882,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     }
   }, []);
 
-  // Bulletproof playback engine for playing single parts, sequential multi-part queues, cumulative loops, and custom uploaded blobs
+  // Sample-accurate playback engine (AudioBufferSourceNode primary + hardened HTMLAudioElement fallback)
   const playTimeWindowOnce = useCallback(
     async (
       startRelSec: number,
@@ -839,6 +916,60 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       if (!sourceAudioUrl) return;
 
+      // 1. Primary path: Sample-accurate Web Audio AudioBufferSourceNode slice playback
+      let decodedBuffer =
+        activeDecodedBufferRef.current?.url === sourceAudioUrl
+          ? activeDecodedBufferRef.current.buffer
+          : null;
+      if (!decodedBuffer) {
+        decodedBuffer = await decodeAudioBufferForUrl(sourceAudioUrl);
+        if (playRunIdRef.current !== runId) return;
+        if (decodedBuffer) {
+          activeDecodedBufferRef.current = { url: sourceAudioUrl, buffer: decodedBuffer };
+        }
+      }
+
+      if (decodedBuffer && decodedBuffer.duration > 0.05) {
+        const relDur = Number(Math.max(0, decodedBuffer.duration - ayahStartOffset).toFixed(2));
+        if (relDur > 0) {
+          setAudioDuration((prev) => (prev <= 0 || Math.abs(prev - relDur) > 0.25 ? relDur : prev));
+        }
+        const absStart = Math.max(
+          0,
+          Math.min(decodedBuffer.duration - 0.08, ayahStartOffset + Math.max(0, startRelSec))
+        );
+        const absEnd = Math.max(
+          absStart + 0.1,
+          Math.min(decodedBuffer.duration, ayahStartOffset + Math.max(startRelSec + 0.12, endRelSec))
+        );
+        if (absEnd <= absStart + 0.03) return;
+
+        const handle = await playBufferSlice(
+          decodedBuffer,
+          absStart,
+          absEnd,
+          () => playRunIdRef.current !== runId,
+          () => pausedGateRef.current,
+          {
+            onProgress: (absPos) => {
+              const rel = Number(Math.max(0, absPos - ayahStartOffset).toFixed(2));
+              currentPlaySecRef.current = rel;
+              setCurrentPlaySec(rel);
+              if (scopeType === 'ayah') {
+                setActiveSpokenWordIndex(resolveActiveWordAtTime(rel));
+              }
+            },
+          }
+        );
+        activeSliceHandleRef.current = handle;
+        await handle.done;
+        if (activeSliceHandleRef.current === handle) {
+          activeSliceHandleRef.current = null;
+        }
+        return;
+      }
+
+      // 2. Fallback path: Hardened HTMLAudioElement with post-play() re-seek check
       const loadAudioElement = async (forceRecreate = false): Promise<HTMLAudioElement | null> => {
         if (forceRecreate || !playerAudioRef.current || activeSrcUrlRef.current !== sourceAudioUrl) {
           if (playerAudioRef.current) {
@@ -1046,6 +1177,14 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 return;
               }
               playStartedAt = performance.now();
+              // Re-seek right after play() starts for WebKit/Android devices that snap to 0:00 while paused
+              if (absStart > 0.25 && Math.abs(activeAudio.currentTime - absStart) > 0.6) {
+                try {
+                  activeAudio.currentTime = absStart;
+                } catch {
+                  // ignore
+                }
+              }
               if (!pausedGateRef.current) {
                 rafRef.current = requestAnimationFrame(rafLoop);
               }
@@ -1063,15 +1202,18 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   );
 
   // Playback Actions
-  const handlePlayFullTrackWithCursor = async () => {
+  const handlePlayFullTrackWithCursor = async (fromSec = 0) => {
     stopPlayback();
     const runId = playRunIdRef.current;
+    const startAt = Math.max(0, Math.min(Math.max(0, (audioDuration || 3600) - 0.2), fromSec));
+    currentPlaySecRef.current = startAt;
+    setCurrentPlaySec(Number(startAt.toFixed(2)));
     setActivePlaybackTarget('track');
     setActiveSinglePartIdx(null);
     setIsPausedSeq(false);
     setIsPlayingSeq(true);
-    setPlayStatus('Playing audio — tap ✂️ Cut Here while listening');
-    await playTimeWindowOnce(0, Math.max(1, audioDuration || 3600), runId);
+    setPlayStatus('Playing audio — tap Cut Here while listening');
+    await playTimeWindowOnce(startAt, Math.max(startAt + 1, audioDuration || 3600), runId);
     if (playRunIdRef.current === runId) {
       playerAudioRef.current?.pause();
       setIsPlayingSeq(false);
@@ -1084,7 +1226,13 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const handleScrubPlayhead = (sec: number) => {
     const clamped = Math.max(0, Math.min(audioDuration || 3600, sec));
-    setCurrentPlaySec(Number(clamped.toFixed(2)));
+    const rounded = Number(clamped.toFixed(2));
+    currentPlaySecRef.current = rounded;
+    setCurrentPlaySec(rounded);
+    if (isPlayingSeq && activePlaybackTarget === 'track' && activeSliceHandleRef.current) {
+      void handlePlayFullTrackWithCursor(rounded);
+      return;
+    }
     if (playerAudioRef.current && playerAudioRef.current.readyState >= 1) {
       try {
         playerAudioRef.current.currentTime = ayahStartOffset + clamped;
@@ -1118,15 +1266,23 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     }
   };
 
-  // Cut right where playback currently sits! Works reliably for ALL repeated cuts in ALL modes
+  // Cut right where playback currently sits! Uses live Web Audio playhead ref for exact accuracy
   const handleLiveCutAtPlayhead = async () => {
     const liveAudio = playerAudioRef.current;
+    const bufDur =
+      activeDecodedBufferRef.current?.url === sourceAudioUrl
+        ? Number(Math.max(0, activeDecodedBufferRef.current.buffer.duration - ayahStartOffset).toFixed(2))
+        : 0;
     const liveRel =
-      liveAudio && Number.isFinite(liveAudio.currentTime) && liveAudio.currentTime > ayahStartOffset
+      activeSliceHandleRef.current
+        ? currentPlaySecRef.current
+        : liveAudio && Number.isFinite(liveAudio.currentTime) && liveAudio.currentTime > ayahStartOffset
         ? Math.max(0, liveAudio.currentTime - ayahStartOffset)
-        : currentPlaySec;
+        : currentPlaySecRef.current;
     const liveDur =
-      liveAudio && Number.isFinite(liveAudio.duration) && liveAudio.duration > ayahStartOffset
+      bufDur > 0
+        ? bufDur
+        : liveAudio && Number.isFinite(liveAudio.duration) && liveAudio.duration > ayahStartOffset
         ? Number((liveAudio.duration - ayahStartOffset).toFixed(2))
         : audioDuration;
 
@@ -1586,7 +1742,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
     setPendingUpload(null);
     setIsSetupOpen(false);
-    setMobileStudioTab('divide');
+    setStudioTab('divide');
   };
 
   const promoteSessionUploadToLibrary = useCallback(async (): Promise<string | null> => {
@@ -1877,10 +2033,48 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     onUsePresetInMushaf?.(preset, true);
   };
 
+  const handleSelectCustomAudioInDivide = useCallback(
+    (srcId: string) => {
+      const found =
+        customAudioSources.find((s) => s.id === srcId) ||
+        loadCustomAudioMeta().find((s) => s.id === srcId);
+      stopPlayback(true);
+      setParts([]);
+      setSplitPoints([]);
+      setManualBoundaryOverrides({});
+      activeWorkPresetIdRef.current = null;
+      lastAutoSyncedSigRef.current = '';
+      setReciterId(`custom:${srcId}`);
+      if (found) {
+        setUploadedAudioName(found.label);
+        if (found.scopeType === 'page') {
+          setScopeType('page');
+          setPageStart(found.pageStart || 1);
+          setPageEnd(found.pageEnd || found.pageStart || 1);
+          setSurah(found.surah || null);
+        } else if (found.scopeType === 'ayah-range') {
+          setScopeType('ayah-range');
+          setSurah(found.surah || null);
+          setRangeFromAyah(found.startAyah || 1);
+          setRangeToAyah(found.endAyah || 7);
+        } else {
+          setScopeType('surah');
+          setSurah(found.surah || null);
+        }
+      }
+      setDivisionMethod('custom-parts');
+      setIsSetupOpen(false);
+      setStudioTab('divide');
+    },
+    [customAudioSources, stopPlayback]
+  );
+
   const handleLoadPreset = (preset: DividedAyahPreset) => {
     stopPlayback();
     activeWorkPresetIdRef.current = preset.id;
-    setScopeType(preset.scopeType || (preset.scope === 'surah' ? 'surah' : 'ayah'));
+    const nextScope = preset.scopeType || (preset.scope === 'surah' ? 'surah' : 'ayah');
+    preservingLoadedPartsRef.current = nextScope === 'ayah' ? preset.parts : null;
+    setScopeType(nextScope);
     setSurah(preset.surah);
     setAyah(preset.ayah);
     if (preset.startAyah) setRangeFromAyah(preset.startAyah);
@@ -1890,11 +2084,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setReciterId(preset.customAudioId ? `custom:${preset.customAudioId}` : preset.reciterId);
     setOrderMode(preset.orderMode);
     setLoopCount(preset.loopCount);
+    setParts(preset.parts);
     setIsSetupOpen(false);
-    setMobileStudioTab('divide');
-    window.setTimeout(() => {
-      setParts(preset.parts);
-    }, 250);
+    setStudioTab('divide');
   };
 
   // Previous / Next Ayah Quick Stepper (for both Ayah mode and Voice Recording without scrolling!)
@@ -2473,8 +2665,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       )}
 
-      {/* Top Studio Header (Compact Single-Row — Upload right next to Setup & Maximize!) */}
-      <div className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-[#B6CDA2]/60">
+      {/* Top Studio Header + 3 Unified Studio Tabs */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#B6CDA2]/60">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           {onBackToMushaf && !isMaximized && (
             <button
@@ -2484,34 +2676,38 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               title="العودة للمصحف"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline sm:inline">المصحف</span>
+              <span className="hidden sm:inline">المصحف</span>
             </button>
           )}
           <Scissors className="w-4 h-4 text-emerald-800 shrink-0" />
           <h2 className="text-sm sm:text-base font-bold text-stone-900 truncate">
-            تقسيم الصوت · Audio Division
+            تقسيم الصوت والتلاوة
           </h2>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => uploadAudioInputRef.current?.click()}
-            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-white text-[11px] font-bold text-stone-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap"
-            title="Upload your own audio recording"
-          >
-            <Upload className="w-3.5 h-3.5 text-emerald-800" />
-            <span>Upload</span>
-          </button>
-          {readyToWork && Boolean(sourceAudioUrl || reciterId) && (
-            <button
-              type="button"
-              onClick={() => setIsSetupOpen((v) => !v)}
-              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-[#EEF4DF] text-[11px] font-bold text-emerald-950 hover:bg-[#B6CDA2]/60 active:scale-95 transition-all whitespace-nowrap"
-            >
-              {isSetupOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              <span>{isSetupOpen ? 'Hide Setup' : 'Setup'}</span>
-            </button>
+          {studioTab === 'divide' && (
+            <>
+              <button
+                type="button"
+                onClick={() => uploadAudioInputRef.current?.click()}
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-white text-[11px] font-bold text-stone-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap"
+                title="Upload your own audio recording"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-800" />
+                <span>Upload</span>
+              </button>
+              {readyToWork && Boolean(sourceAudioUrl || reciterId) && (
+                <button
+                  type="button"
+                  onClick={() => setIsSetupOpen((v) => !v)}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-[#EEF4DF] text-[11px] font-bold text-emerald-950 hover:bg-[#B6CDA2]/60 active:scale-95 transition-all whitespace-nowrap"
+                >
+                  {isSetupOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  <span>{isSetupOpen ? 'Hide Setup' : 'Setup'}</span>
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -2524,8 +2720,56 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       </div>
 
-      {/* Setup Panel (Only shown when open or incomplete — saves full row of height when collapsed!) */}
-      {!showCollapsedSetupBar && (
+      {/* Unified 3-Tab Switcher (All Screens: Divide & Cut | My Voice | Build Recitation) */}
+      <div className="shrink-0 grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#EEF4DF] border border-[#B6CDA2]">
+        <button
+          type="button"
+          onClick={() => setStudioTab('divide')}
+          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
+            studioTab === 'divide'
+              ? 'bg-emerald-800 text-white shadow-xs'
+              : 'text-stone-800 hover:bg-white/70'
+          }`}
+        >
+          <Scissors className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            تقسيم الصوت{parts.length > 0 ? ` (${parts.length})` : ''}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStudioTab('voice')}
+          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
+            studioTab === 'voice'
+              ? 'bg-emerald-800 text-white shadow-xs'
+              : 'text-stone-800 hover:bg-white/70'
+          }`}
+        >
+          <Mic className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            صوتي{voiceMappings.length > 0 ? ` (${voiceMappings.length})` : ''}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStudioTab('builder')}
+          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
+            studioTab === 'builder'
+              ? 'bg-emerald-800 text-white shadow-xs'
+              : 'text-stone-800 hover:bg-white/70'
+          }`}
+        >
+          <Music2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            إنشاء تلاوة{savedPlaylists.length > 0 ? ` (${savedPlaylists.length})` : ''}
+          </span>
+        </button>
+      </div>
+
+      {/* Setup Panel (Only inside Tab 1 when open or incomplete) */}
+      {studioTab === 'divide' && !showCollapsedSetupBar && (
         <div className="shrink-0 max-h-[42dvh] overflow-y-auto custom-scrollbar rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 space-y-2.5 text-xs">
           {/* Scope Tabs + Division Method */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
@@ -2825,47 +3069,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       )}
 
-      {/* Phone & Tablet Pane Switcher (Eliminates vertical container-to-container page scrolling!) */}
-      <div className="lg:hidden shrink-0 grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#EEF4DF] border border-[#B6CDA2]">
-        <button
-          type="button"
-          onClick={() => setMobileStudioTab('divide')}
-          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
-            mobileStudioTab === 'divide'
-              ? 'bg-emerald-800 text-white shadow-xs'
-              : 'text-stone-700 hover:bg-white/60'
-          }`}
-        >
-          <Scissors className="w-3.5 h-3.5 shrink-0" />
-          <span>Cut &amp; Parts ({parts.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileStudioTab('voice')}
-          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
-            mobileStudioTab === 'voice'
-              ? 'bg-emerald-800 text-white shadow-xs'
-              : 'text-stone-700 hover:bg-white/60'
-          }`}
-        >
-          <Mic className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            My Voice ({voiceMappings.length})
-            {savedPresets.length > 0 ? ` · ${savedPresets.length}` : ''}
-          </span>
-        </button>
-      </div>
-
-      {/* Main Viewport-Fitted 2-Column Workspace (Internal Scrolling Only!) */}
-      <div className="flex-1 min-h-0 overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)] gap-2.5">
-        {/* LEFT COLUMN: Audio Scrubber + Quran Scope Text / Ayah Chopper + Scrollable Divided Parts */}
-        <div
-          className={`${
-            mobileStudioTab === 'divide' ? 'flex' : 'hidden'
-          } lg:flex flex-col min-h-0 h-full overflow-hidden gap-2`}
-        >
+      {/* TAB 1: تقسيم الصوت (Divide & Cut Studio — Bounded Viewport-Fit 2-Column Workspace) */}
+      {studioTab === 'divide' && (
+        <div className="flex-1 min-h-0 overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1.2fr)] gap-2.5">
           {!readyToWork || (!sourceAudioUrl && !reciterId) ? (
-            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center rounded-xl border border-dashed border-[#B6CDA2] bg-white p-5 text-center space-y-3">
+            <div className="lg:col-span-2 flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center rounded-xl border border-dashed border-[#B6CDA2] bg-white p-5 text-center space-y-3">
               <div className="text-sm font-bold text-stone-900">
                 Choose a Surah, Ayah Range, Page, or Upload Your Own Audio
               </div>
@@ -2883,107 +3091,115 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Live Transport + Scrubber + Bounded Verse/Word Card */}
-              <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white p-2 sm:p-2.5 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-emerald-950 truncate max-w-[220px] sm:max-w-sm">
-                        {activeScopeLabel} · {selectedSourceLabel}
-                      </div>
-                      <div className="text-[10px] text-stone-500 hidden sm:block truncate">
-                        {scopeType === 'ayah'
-                          ? hasExactWordTimings
-                            ? 'Exact word timings loaded · Tap scissors or Cut Here'
-                            : 'Play & tap Cut Here to mark exact stops'
-                          : divisionMethod === 'ayah-by-ayah'
-                          ? 'Ayah-by-Ayah Chopper: tap Mark End of Ayah as each verse finishes'
-                          : 'Play and tap Cut Here wherever you want to split your parts'}
-                      </div>
+              {/* LEFT PANE: Fixed-Width Cut Transport + Scrubber + Quran Scope Text */}
+              <div className="flex flex-col min-h-0 overflow-hidden rounded-xl border border-[#B6CDA2] bg-white p-2 sm:p-2.5 space-y-2 shrink-0 lg:shrink">
+                {/* Row 1: Scope & Audio Label + Text Toggle */}
+                <div className="shrink-0 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-emerald-950 truncate">
+                      {activeScopeLabel} · {selectedSourceLabel}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowScopeText((v) => !v)}
-                      className="px-2 py-1 rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] text-[10.5px] font-bold text-emerald-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap shrink-0"
-                    >
-                      {showScopeText ? 'Hide Text ▴' : 'Show Text ▾'}
-                    </button>
+                    <div className="text-[10px] text-stone-500 hidden sm:block truncate">
+                      {scopeType === 'ayah'
+                        ? hasExactWordTimings
+                          ? 'Exact word timings loaded · Tap scissors or Cut Here'
+                          : 'Play & tap Cut Here to mark exact stops'
+                        : divisionMethod === 'ayah-by-ayah'
+                        ? 'Ayah-by-Ayah Chopper: tap Mark End of Ayah as each verse finishes'
+                        : 'Play and tap Cut Here wherever you want to split your parts'}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowScopeText((v) => !v)}
+                    className="px-2 py-1 rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] text-[10.5px] font-bold text-emerald-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap shrink-0"
+                  >
+                    {showScopeText ? 'Hide Text ▴' : 'Show Text ▾'}
+                  </button>
+                </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                {/* Row 2: Locked-Width Non-Wrapping Transport & Cut Bar (ZERO layout shift on double-digit seconds!) */}
+                <div className="shrink-0 flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isPlayingSeq && activePlaybackTarget === 'track') {
+                        pausePlayback();
+                      } else if (isPausedSeq && activePlaybackTarget === 'track') {
+                        resumePlayback();
+                      } else {
+                        void handlePlayFullTrackWithCursor(0);
+                      }
+                    }}
+                    disabled={!sourceAudioUrl}
+                    className={`w-[122px] sm:w-[132px] min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold disabled:opacity-40 active:scale-95 transition-all shrink-0 whitespace-nowrap ${
+                      isPlayingSeq && activePlaybackTarget === 'track'
+                        ? 'bg-amber-700 hover:bg-amber-800 text-white'
+                        : parts.length > 0 && !(isPausedSeq && activePlaybackTarget === 'track')
+                        ? 'border border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 hover:bg-[#EEF4DF]'
+                        : 'bg-emerald-800 hover:bg-emerald-900 text-white'
+                    }`}
+                  >
+                    {isPlayingSeq && activePlaybackTarget === 'track' ? (
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {isPlayingSeq && activePlaybackTarget === 'track'
+                        ? 'Pause'
+                        : isPausedSeq && activePlaybackTarget === 'track'
+                        ? 'Resume'
+                        : parts.length > 0
+                        ? 'Preview Track'
+                        : 'Play Track'}
+                    </span>
+                  </button>
+
+                  {(isPlayingSeq || isPausedSeq) && activePlaybackTarget === 'track' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (isPlayingSeq && activePlaybackTarget === 'track') {
-                          pausePlayback();
-                        } else if (isPausedSeq && activePlaybackTarget === 'track') {
-                          resumePlayback();
-                        } else {
-                          handlePlayFullTrackWithCursor();
-                        }
-                      }}
+                      onClick={() => stopPlayback(true)}
+                      className="w-[70px] min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl border border-red-300 bg-white text-red-700 text-xs font-bold hover:bg-red-50 active:scale-95 transition-all shrink-0 whitespace-nowrap"
+                      title="Stop and reset to start"
+                    >
+                      <Square className="w-3.5 h-3.5 shrink-0" />
+                      <span>Stop</span>
+                    </button>
+                  )}
+
+                  {(scopeType === 'ayah' || divisionMethod !== 'ayah-by-ayah') && (
+                    <button
+                      type="button"
+                      onClick={handleLiveCutAtPlayhead}
                       disabled={!sourceAudioUrl}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white disabled:opacity-40 active:scale-95 transition-all ${
-                        isPlayingSeq && activePlaybackTarget === 'track'
-                          ? 'bg-amber-700 hover:bg-amber-800'
-                          : 'bg-emerald-800 hover:bg-emerald-900'
+                      className={`w-[132px] sm:w-[144px] min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold disabled:opacity-40 active:scale-95 transition-colors duration-150 shrink-0 whitespace-nowrap ${
+                        cutFlash
+                          ? cutFlash.tone === 'warn'
+                            ? 'bg-amber-600 border-amber-700 text-white ring-2 ring-amber-400/50'
+                            : 'bg-emerald-600 border-emerald-700 text-white ring-2 ring-emerald-400/60'
+                          : 'border-emerald-800 bg-[#EEF4DF] text-emerald-950 hover:bg-[#B6CDA2]'
                       }`}
                     >
-                      {isPlayingSeq && activePlaybackTarget === 'track' ? (
-                        <Pause className="w-3.5 h-3.5" />
+                      {cutFlash ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                       ) : (
-                        <Play className="w-3.5 h-3.5" />
+                        <Scissors className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      <span>
-                        {isPlayingSeq && activePlaybackTarget === 'track'
-                          ? `Pause (${formatSec(currentPlaySec)})`
-                          : isPausedSeq && activePlaybackTarget === 'track'
-                          ? `Resume (${formatSec(currentPlaySec)})`
-                          : 'Play Track'}
+                      <span className="truncate">
+                        {cutFlash ? cutFlash.label : 'Cut Here'}
                       </span>
-                    </button>
-
-                    {(isPlayingSeq || isPausedSeq) && activePlaybackTarget === 'track' && (
-                      <button
-                        type="button"
-                        onClick={() => stopPlayback(true)}
-                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-red-300 bg-white text-red-700 text-xs font-bold hover:bg-red-50 active:scale-95 transition-all"
-                        title="Stop and reset to start"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>Stop</span>
-                      </button>
-                    )}
-
-                    {(scopeType === 'ayah' || divisionMethod !== 'ayah-by-ayah') && (
-                      <button
-                        type="button"
-                        onClick={handleLiveCutAtPlayhead}
-                        disabled={!sourceAudioUrl}
-                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold disabled:opacity-40 active:scale-95 transition-all duration-150 ${
-                          cutFlash
-                            ? cutFlash.tone === 'warn'
-                              ? 'bg-amber-600 border-amber-700 text-white ring-4 ring-amber-400/50 scale-[1.03]'
-                              : 'bg-emerald-600 border-emerald-700 text-white ring-4 ring-emerald-400/60 scale-[1.03]'
-                            : 'border-emerald-800 bg-[#EEF4DF] text-emerald-950 hover:bg-[#B6CDA2]'
-                        }`}
-                      >
-                        {cutFlash ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        ) : (
-                          <Scissors className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span className="whitespace-nowrap">
-                          {cutFlash ? cutFlash.label : `Cut Here (${formatSec(currentPlaySec)})`}
+                      {!cutFlash && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-800 text-white text-[10px] font-mono-tabular shrink-0">
+                          {parts.length}
                         </span>
-                        {!cutFlash && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-800 text-white text-[10px] font-mono-tabular">
-                            {parts.length}
-                          </span>
-                        )}
-                      </button>
-                    )}
-                  </div>
+                      )}
+                    </button>
+                  )}
+
+                  <span className="w-[4.5rem] min-h-[38px] inline-flex items-center justify-center px-1.5 rounded-xl border border-[#B6CDA2]/80 bg-[#FCF9F0] font-mono-tabular text-xs font-extrabold text-emerald-950 shrink-0">
+                    {formatSec(currentPlaySec)}
+                  </span>
                 </div>
 
                 {/* Live Seek Scrubber */}
@@ -3240,7 +3456,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 )}
               </div>
 
-              {/* Divided Parts List & Sequential Playback Controls (Internal Bounded Scroll!) */}
+              {/* RIGHT PANE: Divided Parts, Order Sequence, Play All, Play in Mushaf & Save Preset (Bounded Internal Scroll!) */}
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 gap-2">
                 <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-stone-200 text-xs">
                   <div className="flex flex-wrap items-center gap-1">
@@ -3648,17 +3864,32 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                     </button>
                   </div>
                 )}
+
+                {savedPresets.length > 0 && (
+                  <div className="shrink-0 pt-1.5 border-t border-stone-200 flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">
+                    <span className="text-[10.5px] font-bold text-stone-600 shrink-0">Presets:</span>
+                    {savedPresets.slice(0, 8).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleLoadPreset(p)}
+                        className="px-2 py-1 rounded-lg border border-[#B6CDA2]/80 bg-[#FCF9F0] hover:bg-[#EEF4DF] text-[10.5px] font-bold text-stone-800 whitespace-nowrap shrink-0"
+                        title={`Load ${p.name} (${p.parts.length} parts · ${p.orderMode})`}
+                      >
+                        {p.name} ({p.parts.length})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </>
           )}
         </div>
+      )}
 
-        {/* RIGHT COLUMN: Personal My Voice Recording + Presets (Internal Scroll Only!) */}
-        <div
-          className={`${
-            mobileStudioTab === 'voice' ? 'flex' : 'hidden'
-          } lg:flex flex-col min-h-0 h-full overflow-y-auto custom-scrollbar gap-2.5 pr-0.5`}
-        >
+      {/* TAB 2: صوتي (Personal Voice Recording Studio + Saved Presets) */}
+      {studioTab === 'voice' && (
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar grid grid-cols-1 lg:grid-cols-2 gap-2.5 pr-0.5 items-start">
           <div className="rounded-xl border border-[#B6CDA2] bg-white p-3 space-y-2.5 text-xs shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
               <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
@@ -3856,11 +4087,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => {
-                        handleLoadPreset(p);
-                        setIsSetupOpen(false);
-                        setMobileStudioTab('divide');
-                      }}
+                      onClick={() => handleLoadPreset(p)}
                       className="text-left min-w-0 flex-1 active:scale-[0.98] transition-all"
                     >
                       <div className="font-bold text-stone-900 truncate">{p.name}</div>
@@ -3910,7 +4137,25 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             </div>
           )}
         </div>
-      </div>
+      )}
+
+      {/* TAB 3: إنشاء تلاوة (Build Custom Recitation + Upload & Send Directly to Divide Tab) */}
+      {studioTab === 'builder' && (
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-0.5">
+          <RecitationBuilder
+            chapters={chapters}
+            reciters={reciters}
+            customAudioSources={customAudioSources}
+            onUpdateCustomAudioSources={onUpdateCustomAudioSources || NOOP}
+            savedPlaylists={savedPlaylists}
+            onSavePlaylist={onSavePlaylist}
+            onDeletePlaylist={onDeletePlaylist}
+            onStartPlayback={onStartPlaylistPlayback}
+            activeConfigId={activePlaylistConfigId}
+            onDivideCustomAudio={handleSelectCustomAudioInDivide}
+          />
+        </div>
+      )}
     </div>
   );
 };
