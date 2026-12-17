@@ -35,6 +35,7 @@ const VOICE_MAPPINGS_KEY = 'bayan_voice_mappings_v1';
 const DIVISION_PRESETS_KEY = 'bayan_divided_ayah_presets_v1';
 export const TARTEEL_EMBED_STORAGE_KEY = 'bayan_tarteel_embed_url_v1';
 const MUSHAF_POS_STORAGE_KEY = 'bayan_mushaf_position_v1';
+const MUSHAF_AUDIO_PREFS_STORAGE_KEY = 'bayan_mushaf_audio_prefs_v1';
 const LEARNING_WORDS_STORAGE_KEY = 'bayan_learning_words_v1';
 
 export function buildLearningWordId(surah: number, ayah: number, wordIndex: number): string {
@@ -127,6 +128,64 @@ export function saveLocalMushafPosition(pos: PersistedMushafPosition): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(MUSHAF_POS_STORAGE_KEY, JSON.stringify(pos));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export interface PersistedMushafAudioPrefs {
+  selectedReciterId: string;
+  customRangeActive: boolean;
+  rangeFrom: { surah: number; ayah: number };
+  rangeTo: { surah: number; ayah: number };
+  ayahRepeat: number | 'inf';
+  rangeRepeat: number | 'inf';
+}
+
+export function loadLocalMushafAudioPrefs(): PersistedMushafAudioPrefs {
+  const fallback: PersistedMushafAudioPrefs = {
+    selectedReciterId: 'mp3q-123',
+    customRangeActive: false,
+    rangeFrom: { surah: 1, ayah: 1 },
+    rangeTo: { surah: 1, ayah: 1 },
+    ayahRepeat: 1,
+    rangeRepeat: 1,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(MUSHAF_AUDIO_PREFS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const p = JSON.parse(raw) as Partial<PersistedMushafAudioPrefs>;
+    const reciterId =
+      typeof p.selectedReciterId === 'string' && p.selectedReciterId.trim()
+        ? p.selectedReciterId
+        : 'mp3q-123';
+    const normRep = (v: unknown): number | 'inf' =>
+      v === 'inf' ? 'inf' : Math.max(1, Math.min(999, Math.trunc(Number(v) || 1)));
+    const normCoord = (c: unknown): { surah: number; ayah: number } => {
+      const obj = (c && typeof c === 'object' ? c : {}) as { surah?: unknown; ayah?: unknown };
+      return {
+        surah: Math.max(1, Math.min(114, Math.trunc(Number(obj.surah) || 1))),
+        ayah: Math.max(1, Math.min(286, Math.trunc(Number(obj.ayah) || 1))),
+      };
+    };
+    return {
+      selectedReciterId: reciterId,
+      customRangeActive: Boolean(p.customRangeActive),
+      rangeFrom: normCoord(p.rangeFrom),
+      rangeTo: normCoord(p.rangeTo),
+      ayahRepeat: normRep(p.ayahRepeat),
+      rangeRepeat: normRep(p.rangeRepeat),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveLocalMushafAudioPrefs(prefs: PersistedMushafAudioPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(MUSHAF_AUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
     // ignore storage quota errors
   }
@@ -800,6 +859,64 @@ export async function importFullWorkspaceBackup(
   }
 
   return { importedVoices, importedQuarters, importedPresets };
+}
+
+export async function syncMushafPageAnnotationToCloud(
+  user: User,
+  pageNumber: number,
+  snap: { highlight?: string; ink?: string }
+): Promise<void> {
+  const safePage = Math.max(1, Math.min(604, Math.trunc(pageNumber)));
+  const docId = `page_${safePage}`;
+  const path = `users/${user.uid}/mushafPages/${docId}`;
+  const ref = doc(db, 'users', user.uid, 'mushafPages', docId);
+  const hl = snap.highlight && snap.highlight.length <= 450000 ? snap.highlight : '';
+  const ink = snap.ink && snap.ink.length <= 450000 ? snap.ink : '';
+  if (!hl && !ink) {
+    await deleteDoc(ref).catch(() => {});
+    return;
+  }
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        highlightDataUrl: hl,
+        inkDataUrl: ink,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ownerId: user.uid,
+        pageNumber: safePage,
+        highlightDataUrl: hl,
+        inkDataUrl: ink,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function loadMushafPageAnnotationFromCloud(
+  user: User,
+  pageNumber: number
+): Promise<{ highlight?: string; ink?: string } | null> {
+  const safePage = Math.max(1, Math.min(604, Math.trunc(pageNumber)));
+  const docId = `page_${safePage}`;
+  const ref = doc(db, 'users', user.uid, 'mushafPages', docId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const hl = typeof data.highlightDataUrl === 'string' && data.highlightDataUrl ? data.highlightDataUrl : undefined;
+    const ink = typeof data.inkDataUrl === 'string' && data.inkDataUrl ? data.inkDataUrl : undefined;
+    if (!hl && !ink) return null;
+    return { highlight: hl, ink };
+  } catch {
+    return null;
+  }
 }
 
 export async function clearAllCloudVoiceFallback(voiceId: string): Promise<void> {

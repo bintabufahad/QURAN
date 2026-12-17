@@ -1067,13 +1067,14 @@ function parseEqtbSentenceOnDemand(
     let wordNum: number | undefined;
     let segIdx0: number | undefined;
     let shortLoc: string | undefined;
+    let locAyahKey: string | undefined;
     let wordMorphRef: WordMorphology | undefined;
 
     if (!isElided && cleanLoc) {
       const parts = cleanLoc.split(':').map(Number);
       if (parts.length === 4) {
         const [s, a, w, seg] = parts;
-        const locAyahKey = `${s}:${a}`;
+        locAyahKey = `${s}:${a}`;
         wordNum = w;
         segIdx0 = seg - 1;
         shortLoc = `${s}:${a}:${w}`;
@@ -1084,6 +1085,8 @@ function parseEqtbSentenceOnDemand(
         }
       }
     }
+
+    const isReference = !isElided && Boolean(locAyahKey && locAyahKey !== primaryAyahKey);
 
     const posCode = row.pos || 'N';
     const posMeta = POS_INFO[posCode] || { en: posCode, ar: row.posAr || posCode };
@@ -1097,7 +1100,7 @@ function parseEqtbSentenceOnDemand(
 
     const wgKey = isElided
       ? `elided-${row.sentenceId}-${row.tokenId}`
-      : `word-${shortLoc || row.tokenId}-${row.sentenceId}`;
+      : `${isReference ? 'reference' : 'word'}-${shortLoc || row.tokenId}-${row.sentenceId}`;
     const isFirstInWordGroup = !wordGroupSeen.has(wgKey);
     if (isFirstInWordGroup) {
       wordGroupSeen.add(wgKey);
@@ -1116,7 +1119,7 @@ function parseEqtbSentenceOnDemand(
     nodes.push({
       nodeIndex: nodeIdx,
       nodeId: `n${nodeIdx + 1}`,
-      kind: isElided ? 'elided' : 'word',
+      kind: isElided ? 'elided' : isReference ? 'reference' : 'word',
       location: shortLoc,
       segmentIndex: segIdx0,
       arabic: canonicalArabic,

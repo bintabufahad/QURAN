@@ -597,9 +597,9 @@ export default function App() {
         )}
 
         {activeView === 'revision' && (
-          <div className="max-w-[1720px] mx-auto px-3 sm:px-5 py-3">
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,44%)_minmax(0,56%)] gap-3 items-stretch">
-              <div className="relative z-10 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2.5 shadow-2xl flex flex-col min-h-[460px] lg:h-[calc(100vh-88px)]">
+          <div className="max-w-[1720px] mx-auto px-2.5 sm:px-4 py-2.5">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,42%)_minmax(0,58%)] gap-3 items-start">
+              <div className="relative z-10 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] p-2 shadow-xl flex flex-col min-h-[340px] lg:h-[calc(100vh-88px)]">
                 <TarteelModeView
                   embedUrl={tarteelEmbedUrl}
                   onChangeEmbedUrl={handleChangeTarteelEmbedUrl}

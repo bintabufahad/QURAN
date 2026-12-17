@@ -203,10 +203,11 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
 
     const groupWidths = groups.map((g) => {
       const segCount = g.nodes.length;
+      const refExtra = g.nodes[0]?.kind === 'reference' ? 14 : 0;
       if (segCount <= 1) {
-        return g.nodes[0]?.kind === 'elided' ? 68 : singleWordColWidth;
+        return (g.nodes[0]?.kind === 'elided' ? 68 : singleWordColWidth) + refExtra;
       }
-      return Math.max(106, segCount * multiSegSpan + 16);
+      return Math.max(106, segCount * multiSegSpan + 16) + refExtra;
     });
 
     const totalGroupsWidth = groupWidths.reduce((s, w) => s + w, 0);
@@ -584,8 +585,11 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
             {layout.wordGroups.map((wg) => {
               const rep = wg.repNode;
               const isElided = rep.kind === 'elided';
+              const isReference = rep.kind === 'reference';
               const isSelectedWord =
-                selectedWordIndex !== null && rep.wordStart === selectedWordIndex;
+                !isReference &&
+                selectedWordIndex !== null &&
+                rep.wordStart === selectedWordIndex;
               const isGroupHovered = wg.nodes.some((n) => hoveredNodeIdx === n.nodeIndex);
               const isEdgeLinked =
                 activeEdge &&
@@ -598,20 +602,24 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
               const headerHighlight = isSelectedWord || isGroupHovered || isEdgeLinked;
 
               const locStr = rep.location
-                ? rep.kind === 'reference'
+                ? isReference
                   ? `[(${rep.location})]`
                   : `(${rep.location})`
                 : '';
 
+              const refGray = '#9CA3AF';
+
               return (
                 <g
                   key={wg.groupId}
+                  onMouseEnter={() => setHoveredNodeIdx(rep.nodeIndex)}
+                  onMouseLeave={() => setHoveredNodeIdx(null)}
                   onClick={() => {
-                    if (rep.wordStart !== undefined) {
+                    if (rep.wordStart !== undefined && !isReference) {
                       onSelectWord(rep.wordStart);
                     }
                   }}
-                  className="cursor-pointer"
+                  className={rep.wordStart !== undefined && !isReference ? 'cursor-pointer' : 'cursor-default'}
                 >
                   {/* Subtle highlight only when selected or hovered — crisp clean white canvas by default */}
                   {headerHighlight && (
@@ -621,8 +629,8 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                       width={wg.width - 8}
                       height={layout.arcAnchorY - 4}
                       rx={6}
-                      fill="rgba(16, 185, 129, 0.06)"
-                      stroke="rgba(16, 185, 129, 0.35)"
+                      fill={isReference ? 'rgba(156, 163, 175, 0.1)' : 'rgba(16, 185, 129, 0.06)'}
+                      stroke={isReference ? 'rgba(156, 163, 175, 0.4)' : 'rgba(16, 185, 129, 0.35)'}
                       strokeWidth={1}
                     />
                   )}
@@ -634,20 +642,21 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                       y={layout.locationY}
                       textAnchor="middle"
                       fontSize={11}
-                      className="fill-stone-600 font-sans"
+                      fill={isReference ? refGray : '#57534E'}
+                      className="font-sans"
                     >
                       {locStr}
                     </text>
                   )}
 
-                  {/* Row 2: Phonetic transliteration in Corpus blue */}
+                  {/* Row 2: Phonetic transliteration in Corpus blue (or light gray for reference) */}
                   {!isElided && rep.phonetic && (
                     <text
                       x={wg.centerX}
                       y={layout.phoneticY}
                       textAnchor="middle"
                       fontSize={11.5}
-                      fill="#3B6EA5"
+                      fill={isReference ? refGray : '#3B6EA5'}
                       className="font-sans"
                     >
                       {rep.phonetic}
@@ -661,7 +670,8 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                       y={layout.translationY}
                       textAnchor="middle"
                       fontSize={11}
-                      className="fill-stone-900 font-sans"
+                      fill={isReference ? refGray : '#1C1917'}
+                      className="font-sans"
                     >
                       {rep.translation.length > 16
                         ? `${rep.translation.slice(0, 15)}…`
@@ -669,7 +679,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                     </text>
                   )}
 
-                  {/* Row 4: Joined Multi-Segment Arabic Word (exact segment colors, zero spaces between tspans) */}
+                  {/* Row 4: Joined Multi-Segment Arabic Word (bracketed & light gray for reference nodes) */}
                   <text
                     x={wg.centerX}
                     y={layout.arabicY}
@@ -677,13 +687,27 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                     fontSize={isElided ? 18 : 28}
                     className={
                       isElided
-                        ? 'fill-stone-500 font-sans'
+                        ? 'fill-stone-400 font-sans'
                         : 'font-corpus-ar'
                     }
                     direction="rtl"
                   >
                     {isElided ? (
                       '(*)'
+                    ) : isReference ? (
+                      <>
+                        <tspan fill={refGray}>[</tspan>
+                        {wg.nodes[0]?.displaySegments && wg.nodes[0].displaySegments.length > 0 ? (
+                          wg.nodes[0].displaySegments.map((seg, si) => (
+                            <tspan key={`${wg.groupId}-ref-${si}`} fill={refGray}>
+                              {seg.arabic}
+                            </tspan>
+                          ))
+                        ) : (
+                          <tspan fill={refGray}>{rep.arabic}</tspan>
+                        )}
+                        <tspan fill={refGray}>]</tspan>
+                      </>
                     ) : wg.nodes[0]?.displaySegments && wg.nodes[0].displaySegments.length > 0 ? (
                       wg.nodes[0].displaySegments.map((seg, si) => (
                         <tspan
@@ -695,7 +719,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                       ))
                     ) : (
                       <tspan fill={CORPUS_POS_COLOR[rep.pos || 'N'] || '#1E293B'}>
-                        {rep.kind === 'reference' ? `[${rep.arabic}]` : rep.arabic}
+                        {rep.arabic}
                       </tspan>
                     )}
                   </text>
@@ -705,6 +729,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                     const nx = layout.nodeX.get(node.nodeIndex) ?? wg.centerX;
                     const posCode = node.pos || 'N';
                     const posColor = CORPUS_POS_COLOR[posCode] || '#475569';
+                    const isGrayNode = node.kind === 'elided' || node.kind === 'reference';
                     const isNodeActive =
                       hoveredNodeIdx === node.nodeIndex ||
                       (activeEdge &&
@@ -721,7 +746,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                           cx={nx}
                           cy={layout.dotY}
                           r={isNodeActive ? 4 : 2.6}
-                          fill={node.kind === 'elided' ? '#9CA3AF' : posColor}
+                          fill={isGrayNode ? refGray : posColor}
                         />
                         <text
                           x={nx}
@@ -729,7 +754,7 @@ export const DependencyGraphCanvas: React.FC<DependencyGraphCanvasProps> = ({
                           textAnchor="middle"
                           fontSize={12.5}
                           fontWeight={isNodeActive ? 700 : 500}
-                          fill={node.kind === 'elided' ? '#9CA3AF' : posColor}
+                          fill={isGrayNode ? refGray : posColor}
                           className="font-sans"
                         >
                           {posCode}
