@@ -788,10 +788,21 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setPlayStatus(null);
     if (voiceAudioRef.current && voiceAudioRef.current.src && !voiceAudioRef.current.ended) {
       voiceAudioRef.current.play().catch(() => {});
-    } else if (playerAudioRef.current) {
+    } else if (playerAudioRef.current && !playerAudioRef.current.ended) {
       playerAudioRef.current.play().catch(() => {});
     }
     resumeWatcherRef.current?.();
+  }, []);
+
+  const waitDividedGap = useCallback(async (ms: number, runId: number): Promise<void> => {
+    let remaining = ms;
+    while (playRunIdRef.current === runId && (pausedGateRef.current || remaining > 0)) {
+      const step = pausedGateRef.current ? 90 : Math.min(80, remaining);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, step));
+      if (!pausedGateRef.current) {
+        remaining -= step;
+      }
+    }
   }, []);
 
   // Bulletproof playback engine for playing single parts, sequential multi-part queues, cumulative loops, and custom uploaded blobs
@@ -813,6 +824,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               const audio = new Audio(blobUrl);
               voiceAudioRef.current = audio;
               const done = () => {
+                audio.pause();
                 URL.revokeObjectURL(blobUrl);
                 resolve();
               };
@@ -827,56 +839,57 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       if (!sourceAudioUrl) return;
 
-      if (!playerAudioRef.current || activeSrcUrlRef.current !== sourceAudioUrl) {
-        if (playerAudioRef.current) {
-          playerAudioRef.current.pause();
+      const loadAudioElement = async (forceRecreate = false): Promise<HTMLAudioElement | null> => {
+        if (forceRecreate || !playerAudioRef.current || activeSrcUrlRef.current !== sourceAudioUrl) {
+          if (playerAudioRef.current) {
+            playerAudioRef.current.pause();
+          }
+          const el = new Audio(sourceAudioUrl);
+          el.preload = 'auto';
+          playerAudioRef.current = el;
+          activeSrcUrlRef.current = sourceAudioUrl;
         }
-        const el = new Audio(sourceAudioUrl);
-        el.preload = 'auto';
-        playerAudioRef.current = el;
-        activeSrcUrlRef.current = sourceAudioUrl;
-      }
+        const el = playerAudioRef.current;
 
-      const audio = playerAudioRef.current;
-
-      // 1. Wait for metadata if needed
-      if (audio.readyState < 1) {
-        const loadedOk = await new Promise<boolean>((resolve) => {
-          let settled = false;
-          const timer = window.setTimeout(() => {
-            if (!settled) {
+        if (el.readyState < 2) {
+          const loadedOk = await new Promise<boolean>((resolve) => {
+            let settled = false;
+            let metaTimer = 0;
+            const finishWait = (ok: boolean) => {
+              if (settled) return;
               settled = true;
-              resolve(audio.readyState >= 1);
-            }
-          }, 8000);
+              window.clearTimeout(metaTimer);
+              window.clearTimeout(hardTimer);
+              el.removeEventListener('loadeddata', onReady);
+              el.removeEventListener('canplay', onReady);
+              el.removeEventListener('loadedmetadata', onMeta);
+              el.removeEventListener('error', onErr);
+              resolve(ok);
+            };
+            const onReady = () => finishWait(true);
+            const onMeta = () => {
+              if (el.readyState >= 2) {
+                finishWait(true);
+              } else {
+                metaTimer = window.setTimeout(() => finishWait(el.readyState >= 1), 1600);
+              }
+            };
+            const onErr = () => finishWait(false);
+            const hardTimer = window.setTimeout(() => finishWait(el.readyState >= 1), 7500);
 
-          const onReady = () => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timer);
-            audio.removeEventListener('loadedmetadata', onReady);
-            audio.removeEventListener('canplay', onReady);
-            audio.removeEventListener('error', onErr);
-            resolve(true);
-          };
-          const onErr = () => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timer);
-            audio.removeEventListener('loadedmetadata', onReady);
-            audio.removeEventListener('canplay', onReady);
-            audio.removeEventListener('error', onErr);
-            resolve(false);
-          };
+            el.addEventListener('loadeddata', onReady);
+            el.addEventListener('canplay', onReady);
+            el.addEventListener('loadedmetadata', onMeta);
+            el.addEventListener('error', onErr);
+            if (el.readyState >= 2) finishWait(true);
+          });
+          if (!loadedOk || playRunIdRef.current !== runId) return null;
+        }
+        return el;
+      };
 
-          audio.addEventListener('loadedmetadata', onReady);
-          audio.addEventListener('canplay', onReady);
-          audio.addEventListener('error', onErr);
-          if (audio.readyState >= 1) onReady();
-        });
-
-        if (!loadedOk || playRunIdRef.current !== runId) return;
-      }
+      let audio = await loadAudioElement(false);
+      if (!audio || playRunIdRef.current !== runId) return;
 
       const rawDur =
         Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : Number.POSITIVE_INFINITY;
@@ -890,43 +903,74 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       const absStart = Math.max(0, Math.min(totalKnownDur - 0.08, ayahStartOffset + Math.max(0, startRelSec)));
       const rawAbsEnd = ayahStartOffset + Math.max(startRelSec + 0.15, endRelSec);
-      const absEnd = Math.min(totalKnownDur, rawAbsEnd);
+      const absEnd = Math.max(absStart + 0.12, Math.min(totalKnownDur, rawAbsEnd));
 
       if (absEnd <= absStart + 0.04) return;
 
-      // 2. Seek safely if not already at start position (with timeout guard so onseeked NEVER hangs!)
-      if (Math.abs(audio.currentTime - absStart) > 0.06 || audio.ended) {
+      const seekToStart = async (el: HTMLAudioElement, targetSec: number, timeoutMs: number) => {
+        if (!el.paused) {
+          el.pause();
+        }
         await new Promise<void>((resolve) => {
           let settled = false;
-          let safetyTimer = 0;
           const finishSeek = () => {
             if (settled) return;
             settled = true;
             window.clearTimeout(safetyTimer);
-            audio.removeEventListener('seeked', onSeeked);
+            el.removeEventListener('seeked', onSeeked);
             resolve();
           };
           const onSeeked = () => finishSeek();
-          safetyTimer = window.setTimeout(finishSeek, 380);
-
-          audio.addEventListener('seeked', onSeeked);
-
+          const safetyTimer = window.setTimeout(finishSeek, timeoutMs);
+          el.addEventListener('seeked', onSeeked);
           try {
-            audio.currentTime = absStart;
+            el.currentTime = targetSec;
           } catch {
             finishSeek();
           }
         });
+      };
+
+      // Always seek & VERIFY position is well before absEnd so repeat loops NEVER skip in 0ms!
+      const needsSeek =
+        Math.abs(audio.currentTime - absStart) > 0.06 ||
+        audio.ended ||
+        audio.currentTime >= absEnd - 0.08;
+
+      if (needsSeek) {
+        await seekToStart(audio, absStart, 2000);
+        if (playRunIdRef.current !== runId) return;
+
+        if (audio.currentTime >= absEnd - 0.08 || Math.abs(audio.currentTime - absStart) > 0.4) {
+          await seekToStart(audio, absStart, 1200);
+          if (playRunIdRef.current !== runId) return;
+        }
+
+        // If browser decoder refused backwards seek on existing element, recreate fresh element from memory/cache
+        if (audio.currentTime >= absEnd - 0.08) {
+          const fresh = await loadAudioElement(true);
+          if (!fresh || playRunIdRef.current !== runId) return;
+          audio = fresh;
+          if (absStart > 0.05) {
+            await seekToStart(audio, absStart, 2000);
+            if (playRunIdRef.current !== runId) return;
+          }
+        }
       }
 
       if (playRunIdRef.current !== runId) return;
 
-      // 3. Play window & monitor both RAF + interval until absEnd or ended (suspends cleanly when paused!)
+      // 3. Play window & attach watchers ONLY after audio.play() resolves!
       await new Promise<void>((resolve) => {
         let finished = false;
+        let playStartedAt = 0;
+        const activeAudio = audio!;
+        const sliceDurMs = Math.max(180, (absEnd - absStart) * 1000);
+
         const finish = () => {
           if (finished) return;
           finished = true;
+          activeAudio.pause();
           resumeWatcherRef.current = null;
           if (rafRef.current) {
             cancelAnimationFrame(rafRef.current);
@@ -936,8 +980,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             window.clearInterval(backupIntervalRef.current);
             backupIntervalRef.current = null;
           }
-          audio.removeEventListener('ended', onEnded);
-          audio.removeEventListener('error', onEnded);
+          activeAudio.removeEventListener('ended', onEnded);
+          activeAudio.removeEventListener('error', onEnded);
           resolve();
         };
 
@@ -945,28 +989,29 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           if (pausedGateRef.current) return;
           finish();
         };
-        audio.addEventListener('ended', onEnded);
-        audio.addEventListener('error', onEnded);
+        activeAudio.addEventListener('ended', onEnded);
+        activeAudio.addEventListener('error', onEnded);
 
         const checkProgress = () => {
           if (finished) return;
           if (playRunIdRef.current !== runId) {
-            audio.pause();
             finish();
             return;
           }
           if (pausedGateRef.current) {
             return;
           }
-          const rel = Math.max(0, audio.currentTime - ayahStartOffset);
+          const cur = activeAudio.currentTime;
+          const rel = Math.max(0, cur - ayahStartOffset);
           setCurrentPlaySec(Number(rel.toFixed(2)));
           if (scopeType === 'ayah') {
             setActiveSpokenWordIndex(resolveActiveWordAtTime(rel));
           }
 
-          if (audio.currentTime >= absEnd - 0.03 || audio.ended) {
+          const elapsedMs = performance.now() - playStartedAt;
+          const pastInitialSettle = elapsedMs >= Math.min(140, sliceDurMs * 0.25) || cur < absEnd - 0.12;
+          if (activeAudio.ended || (cur >= absEnd - 0.03 && pastInitialSettle)) {
             finish();
-            return;
           }
         };
 
@@ -984,22 +1029,34 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           }
         };
 
-        audio
-          .play()
-          .then(() => {
-            if (finished || playRunIdRef.current !== runId) {
-              audio.pause();
-              finish();
-              return;
-            }
-            if (!pausedGateRef.current) {
-              rafRef.current = requestAnimationFrame(rafLoop);
-            }
-            backupIntervalRef.current = window.setInterval(checkProgress, 100);
-          })
-          .catch(() => {
+        // Respect pause if user tapped Pause right before play() was invoked
+        const startPlay = async () => {
+          while (pausedGateRef.current && playRunIdRef.current === runId) {
+            await new Promise<void>((r) => window.setTimeout(r, 90));
+          }
+          if (finished || playRunIdRef.current !== runId) {
             finish();
-          });
+            return;
+          }
+          activeAudio
+            .play()
+            .then(() => {
+              if (finished || playRunIdRef.current !== runId) {
+                finish();
+                return;
+              }
+              playStartedAt = performance.now();
+              if (!pausedGateRef.current) {
+                rafRef.current = requestAnimationFrame(rafLoop);
+              }
+              backupIntervalRef.current = window.setInterval(checkProgress, 60);
+            })
+            .catch(() => {
+              finish();
+            });
+        };
+
+        void startPlay();
       });
     },
     [sourceAudioUrl, ayahStartOffset, voiceMappings, scopeType, resolveActiveWordAtTime]
@@ -1304,6 +1361,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     const reps = part.repeatCount === 'inf' ? 999 : Math.max(1, Number(part.repeatCount) || 1);
     for (let r = 1; r <= reps; r++) {
       if (playRunIdRef.current !== runId) break;
+      if (r > 1) {
+        playerAudioRef.current?.pause();
+        setPlayStatus(`${part.label} · Repeat ${r}/${part.repeatCount === 'inf' ? '∞' : reps}…`);
+        await waitDividedGap(320, runId);
+        if (playRunIdRef.current !== runId) break;
+      }
       setPlayStatus(
         `${part.label} (${r}/${part.repeatCount === 'inf' ? '∞' : reps})`
       );
@@ -1343,11 +1406,27 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       for (let pIdx = 0; pIdx < queue.length; pIdx++) {
         if (playRunIdRef.current !== runId) break;
         const part = queue[pIdx];
+        if (pIdx > 0 || loop > 1) {
+          playerAudioRef.current?.pause();
+          setPlayStatus(`Next: ${part.label}…`);
+          await waitDividedGap(380, runId);
+          if (playRunIdRef.current !== runId) break;
+        }
         setFocusedPartIdx(pIdx);
         const reps = part.repeatCount === 'inf' ? 999 : Math.max(1, Number(part.repeatCount) || 1);
 
         for (let r = 1; r <= reps; r++) {
           if (playRunIdRef.current !== runId) break;
+          if (r > 1) {
+            playerAudioRef.current?.pause();
+            setPlayStatus(
+              `${part.label} (${pIdx + 1}/${queue.length}) · Repeat ${r}/${
+                part.repeatCount === 'inf' ? '∞' : reps
+              }…`
+            );
+            await waitDividedGap(320, runId);
+            if (playRunIdRef.current !== runId) break;
+          }
           setPlayStatus(
             `${part.label} (${pIdx + 1}/${queue.length}) · ${r}/${
               part.repeatCount === 'inf' ? '∞' : reps
@@ -1357,7 +1436,10 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         }
 
         if (orderMode === 'cumulative' && pIdx >= 1 && playRunIdRef.current === runId) {
+          playerAudioRef.current?.pause();
           setPlayStatus(`Connecting Parts 1–${pIdx + 1}…`);
+          await waitDividedGap(360, runId);
+          if (playRunIdRef.current !== runId) break;
           await playTimeWindowOnce(queue[0].startSec, part.endSec, runId);
         }
       }
@@ -1755,6 +1837,10 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     if (reciterId === '__session_upload__' || sessionUploadFileRef.current || promotingPromiseRef.current) {
       promotedId = (await promoteSessionUploadToLibrary()) || undefined;
     }
+    const prevWorkId = activeWorkPresetIdRef.current;
+    if (prevWorkId && prevWorkId.startsWith('work-')) {
+      deleteDividedAyahPreset(prevWorkId);
+    }
     const newId = `div-${surah || pageStart || 'custom'}-${Date.now()}`;
     const preset = buildCurrentPresetPayload(newId, promotedId);
     activeWorkPresetIdRef.current = preset.id;
@@ -1804,6 +1890,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setReciterId(preset.customAudioId ? `custom:${preset.customAudioId}` : preset.reciterId);
     setOrderMode(preset.orderMode);
     setLoopCount(preset.loopCount);
+    setIsSetupOpen(false);
+    setMobileStudioTab('divide');
     window.setTimeout(() => {
       setParts(preset.parts);
     }, 250);
@@ -2385,7 +2473,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       )}
 
-      {/* Top Studio Header (Compact Single-Row) */}
+      {/* Top Studio Header (Compact Single-Row — Upload right next to Setup & Maximize!) */}
       <div className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-[#B6CDA2]/60">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           {onBackToMushaf && !isMaximized && (
@@ -2406,6 +2494,15 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => uploadAudioInputRef.current?.click()}
+            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-white text-[11px] font-bold text-stone-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap"
+            title="Upload your own audio recording"
+          >
+            <Upload className="w-3.5 h-3.5 text-emerald-800" />
+            <span>Upload</span>
+          </button>
           {readyToWork && Boolean(sourceAudioUrl || reciterId) && (
             <button
               type="button"
@@ -2427,42 +2524,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       </div>
 
-      {/* Setup Summary Strip (Collapsed) OR Full Setup Bar (Bounded Scroll) */}
-      {showCollapsedSetupBar ? (
-        <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
-          <div className="min-w-0 flex items-center gap-1.5 text-stone-700 truncate">
-            <span className="font-bold text-emerald-950 truncate">{activeScopeLabel}</span>
-            <span aria-hidden="true" className="text-stone-400">·</span>
-            <span className="truncate">{selectedSourceLabel}</span>
-            {audioDuration > 0 && (
-              <>
-                <span aria-hidden="true" className="text-stone-400 hidden sm:inline">·</span>
-                <span className="font-mono-tabular text-[11px] text-stone-500 shrink-0 hidden sm:inline">
-                  {formatSec(audioDuration)}
-                </span>
-              </>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => uploadAudioInputRef.current?.click()}
-              className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] text-[11px] font-bold text-stone-900 hover:bg-[#B6CDA2]/60 active:scale-95 transition-all whitespace-nowrap"
-            >
-              <Upload className="w-3 h-3" />
-              <span className="hidden sm:inline">Upload</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsSetupOpen(true)}
-              className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-[11px] font-bold text-stone-800 hover:bg-[#B6CDA2]/25 active:scale-95 transition-all whitespace-nowrap"
-            >
-              <span>Change</span>
-              <ChevronDown className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-      ) : (
+      {/* Setup Panel (Only shown when open or incomplete — saves full row of height when collapsed!) */}
+      {!showCollapsedSetupBar && (
         <div className="shrink-0 max-h-[42dvh] overflow-y-auto custom-scrollbar rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 space-y-2.5 text-xs">
           {/* Scope Tabs + Division Method */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
@@ -2821,15 +2884,14 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           ) : (
             <>
               {/* Live Transport + Scrubber + Bounded Verse/Word Card */}
-              <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 space-y-2">
+              <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white p-2 sm:p-2.5 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="min-w-0 flex items-center gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-bold text-emerald-950 truncate max-w-[200px] sm:max-w-xs">
-                        {activeScopeLabel}
-                        {uploadedAudioName ? ` · ${uploadedAudioName}` : ''}
+                      <div className="text-xs font-bold text-emerald-950 truncate max-w-[220px] sm:max-w-sm">
+                        {activeScopeLabel} · {selectedSourceLabel}
                       </div>
-                      <div className="text-[10.5px] text-stone-500 hidden sm:block truncate">
+                      <div className="text-[10px] text-stone-500 hidden sm:block truncate">
                         {scopeType === 'ayah'
                           ? hasExactWordTimings
                             ? 'Exact word timings loaded · Tap scissors or Cut Here'
@@ -3347,7 +3409,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                             }
                           }}
                           onClick={() => setFocusedPartIdx(idx)}
-                          className={`rounded-xl border p-2.5 space-y-1.5 transition-all duration-200 ${
+                          className={`rounded-xl border p-2 space-y-1 transition-all duration-200 ${
                             isJustCut
                               ? 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-500/70 shadow-sm'
                               : isFocused
@@ -3355,22 +3417,22 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                               : 'bg-[#FCF9F0]/60 border-[#B6CDA2]/60'
                           }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="px-2 py-0.5 rounded bg-[#B6CDA2] text-black text-[11px] font-bold">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="px-2 py-0.5 rounded bg-[#B6CDA2] text-black text-[11px] font-bold shrink-0">
                                 {part.label}
                               </span>
-                              <span className="text-[11px] text-stone-600 font-mono-tabular">
+                              <span className="text-[11px] text-stone-600 font-mono-tabular whitespace-nowrap">
                                 {part.startSec}s – {part.endSec}s
                               </span>
                               {isJustCut && (
-                                <span className="text-[10.5px] font-bold text-emerald-700">
+                                <span className="text-[10.5px] font-bold text-emerald-700 whitespace-nowrap">
                                   ✓ Just cut
                                 </span>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -3383,7 +3445,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                     handlePlaySinglePart(idx);
                                   }
                                 }}
-                                className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[11px] font-bold active:scale-95 transition-all ${
+                                className={`min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[11px] font-bold active:scale-95 transition-all ${
                                   isThisPartPlaying
                                     ? 'bg-amber-700 hover:bg-amber-800'
                                     : 'bg-emerald-800 hover:bg-emerald-900'
@@ -3429,16 +3491,14 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                             </div>
                           </div>
 
-                          <div
-                            dir={part.arabicSnippet.startsWith('Segment (') ? 'ltr' : 'rtl'}
-                            className={`${
-                              part.arabicSnippet.startsWith('Segment (')
-                                ? 'font-mono-tabular text-xs font-semibold text-stone-700'
-                                : 'font-quran text-lg sm:text-xl text-stone-900 leading-relaxed'
-                            } bg-white px-2.5 py-1 rounded-lg border border-[#B6CDA2]/40`}
-                          >
-                            {part.arabicSnippet}
-                          </div>
+                          {!part.arabicSnippet.startsWith('Segment (') && (
+                            <div
+                              dir="rtl"
+                              className="font-quran text-lg sm:text-xl text-stone-900 leading-relaxed bg-white px-2.5 py-1 rounded-lg border border-[#B6CDA2]/40 text-right"
+                            >
+                              {part.arabicSnippet}
+                            </div>
+                          )}
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                             <div className="flex items-center gap-1.5 flex-wrap bg-white p-1.5 rounded-lg border border-[#B6CDA2]/50">
@@ -3814,7 +3874,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                           type="button"
                           onClick={() => {
                             stopPlayback();
-                            onUsePresetInMushaf(p, true);
+                            if (p.id === activeWorkPresetIdRef.current && parts.length > 0) {
+                              const live = buildCurrentPresetPayload(p.id);
+                              const next = saveDividedAyahPreset(live);
+                              setSavedPresets(next);
+                              onDividedPresetsChange?.(next, live.id);
+                              onUsePresetInMushaf(live, true);
+                              return;
+                            }
+                            const fresh =
+                              loadDividedAyahPresets().find((item) => item.id === p.id) || p;
+                            onUsePresetInMushaf(fresh, true);
                           }}
                           className="px-2 py-1 rounded border border-emerald-700 bg-[#EEF4DF] text-emerald-950 font-bold text-[10.5px] hover:bg-[#B6CDA2] active:scale-95 transition-all"
                           title="Open and play this divided audio in Mushaf"

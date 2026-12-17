@@ -1716,6 +1716,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               activeDividedSourceKeyRef.current = null;
               audioRef.current = va;
               const done = () => {
+                va.pause();
                 URL.revokeObjectURL(vUrl);
                 resolve();
               };
@@ -1734,93 +1735,117 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         }
       }
 
-      let audio = audioRef.current;
-      if (!audio || activeDividedSourceKeyRef.current !== sourceKey || !audio.src) {
-        if (audio) {
-          audio.pause();
-          audio.onloadedmetadata = null;
-          audio.ontimeupdate = null;
-          audio.onended = null;
-          audio.onerror = null;
+      const ensureDividedAudioEl = async (forceRecreate = false): Promise<HTMLAudioElement | null> => {
+        let el = audioRef.current;
+        if (forceRecreate || !el || activeDividedSourceKeyRef.current !== sourceKey || !el.src) {
+          if (el) {
+            el.pause();
+            el.onloadedmetadata = null;
+            el.ontimeupdate = null;
+            el.onended = null;
+            el.onerror = null;
+          }
+          el = new Audio(url);
+          el.preload = 'auto';
+          audioRef.current = el;
+          activeDividedSourceKeyRef.current = sourceKey;
         }
-        audio = new Audio(url);
-        audio.preload = 'auto';
-        audioRef.current = audio;
-        activeDividedSourceKeyRef.current = sourceKey;
-      }
 
-      // Wait for HAVE_CURRENT_DATA (readyState >= 2) so seeking into uploaded blobs NEVER snaps back to 0:00
-      if (audio.readyState < 2) {
-        await new Promise<void>((resolve) => {
-          let done = false;
-          let metaFallbackTimer = 0;
-          const finishWait = () => {
-            if (done) return;
-            done = true;
-            window.clearTimeout(metaFallbackTimer);
-            window.clearTimeout(hardTimer);
-            audio!.removeEventListener('loadeddata', onReadyData);
-            audio!.removeEventListener('canplay', onReadyData);
-            audio!.removeEventListener('loadedmetadata', onMeta);
-            audio!.removeEventListener('error', onErr);
-            resolve();
-          };
-          const onReadyData = () => finishWait();
-          const onMeta = () => {
-            if (audio!.readyState >= 2) {
-              finishWait();
-            } else {
-              metaFallbackTimer = window.setTimeout(finishWait, 1800);
-            }
-          };
-          const onErr = () => finishWait();
-          const hardTimer = window.setTimeout(finishWait, 7000);
-          audio!.addEventListener('loadeddata', onReadyData);
-          audio!.addEventListener('canplay', onReadyData);
-          audio!.addEventListener('loadedmetadata', onMeta);
-          audio!.addEventListener('error', onErr);
-          if (audio!.readyState >= 2) finishWait();
-        });
-      }
+        // Wait for HAVE_CURRENT_DATA (readyState >= 2) so seeking into uploaded blobs NEVER snaps back to 0:00
+        if (el.readyState < 2) {
+          const loaded = await new Promise<boolean>((resolve) => {
+            let done = false;
+            let metaFallbackTimer = 0;
+            const finishWait = (ok: boolean) => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(metaFallbackTimer);
+              window.clearTimeout(hardTimer);
+              el!.removeEventListener('loadeddata', onReadyData);
+              el!.removeEventListener('canplay', onReadyData);
+              el!.removeEventListener('loadedmetadata', onMeta);
+              el!.removeEventListener('error', onErr);
+              resolve(ok);
+            };
+            const onReadyData = () => finishWait(true);
+            const onMeta = () => {
+              if (el!.readyState >= 2) {
+                finishWait(true);
+              } else {
+                metaFallbackTimer = window.setTimeout(() => finishWait(el!.readyState >= 1), 1600);
+              }
+            };
+            const onErr = () => finishWait(false);
+            const hardTimer = window.setTimeout(() => finishWait(el!.readyState >= 1), 7500);
+            el!.addEventListener('loadeddata', onReadyData);
+            el!.addEventListener('canplay', onReadyData);
+            el!.addEventListener('loadedmetadata', onMeta);
+            el!.addEventListener('error', onErr);
+            if (el!.readyState >= 2) finishWait(true);
+          });
+          if (!loaded || dividedRunIdRef.current !== runId) return null;
+        }
+        return el;
+      };
 
-      if (dividedRunIdRef.current !== runId) return;
+      let audio = await ensureDividedAudioEl(false);
+      if (!audio || dividedRunIdRef.current !== runId) return;
 
       const maxDur =
-        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : endAbsSec + 1;
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : Number.POSITIVE_INFINITY;
       const safeStart = Math.max(0, Math.min(maxDur - 0.12, startAbsSec));
-      const safeEnd = Math.max(safeStart + 0.15, Math.min(maxDur, endAbsSec));
+      const safeEnd = Math.max(safeStart + 0.12, Math.min(maxDur, endAbsSec));
+      if (safeEnd <= safeStart + 0.04) return;
 
-      // Pause cleanly & seek deterministically BEFORE starting playback
-      if (!audio.paused) {
-        audio.pause();
-      }
-      if (Math.abs(audio.currentTime - safeStart) > 0.06 || audio.ended) {
-        const awaitSeek = (targetSec: number, timeoutMs: number) =>
-          new Promise<void>((resolve) => {
-            let seekDone = false;
-            const finishSeek = () => {
-              if (seekDone) return;
-              seekDone = true;
-              window.clearTimeout(t);
-              audio!.removeEventListener('seeked', onSeeked);
-              resolve();
-            };
-            const onSeeked = () => finishSeek();
-            const t = window.setTimeout(finishSeek, timeoutMs);
-            audio!.addEventListener('seeked', onSeeked);
-            try {
-              audio!.currentTime = targetSec;
-            } catch {
-              finishSeek();
-            }
-          });
+      const awaitSeek = (el: HTMLAudioElement, targetSec: number, timeoutMs: number) =>
+        new Promise<void>((resolve) => {
+          if (!el.paused) {
+            el.pause();
+          }
+          let seekDone = false;
+          const finishSeek = () => {
+            if (seekDone) return;
+            seekDone = true;
+            window.clearTimeout(t);
+            el.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          const onSeeked = () => finishSeek();
+          const t = window.setTimeout(finishSeek, timeoutMs);
+          el.addEventListener('seeked', onSeeked);
+          try {
+            el.currentTime = targetSec;
+          } catch {
+            finishSeek();
+          }
+        });
 
-        await awaitSeek(safeStart, 1800);
+      const needsSeek =
+        Math.abs(audio.currentTime - safeStart) > 0.06 ||
+        audio.ended ||
+        audio.currentTime >= safeEnd - 0.08;
+
+      if (needsSeek) {
+        await awaitSeek(audio, safeStart, 2000);
         if (dividedRunIdRef.current !== runId) return;
 
         // Second-chance seek if VBR MP3 / WebM blob snapped slightly off-target
-        if (Math.abs(audio.currentTime - safeStart) > 0.35 && audio.readyState >= 1) {
-          await awaitSeek(safeStart, 500);
+        if (audio.currentTime >= safeEnd - 0.08 || Math.abs(audio.currentTime - safeStart) > 0.4) {
+          await awaitSeek(audio, safeStart, 1200);
+          if (dividedRunIdRef.current !== runId) return;
+        }
+
+        // If persistent element still refuses backwards seek on repeat loops, recreate cleanly
+        if (audio.currentTime >= safeEnd - 0.08) {
+          const fresh = await ensureDividedAudioEl(true);
+          if (!fresh || dividedRunIdRef.current !== runId) return;
+          audio = fresh;
+          if (safeStart > 0.05) {
+            await awaitSeek(audio, safeStart, 2000);
+            if (dividedRunIdRef.current !== runId) return;
+          }
         }
       }
 
@@ -1831,31 +1856,38 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           resolve();
           return;
         }
+        const activeAudio = audio;
         let settled = false;
         let checkTimer: number | null = null;
         let rafId: number | null = null;
+        let playStartedAt = 0;
+        const sliceDurMs = Math.max(180, (safeEnd - safeStart) * 1000);
+
         const cleanup = () => {
           if (settled) return;
           settled = true;
+          activeAudio.pause();
           if (checkTimer !== null) window.clearInterval(checkTimer);
           if (rafId !== null) window.cancelAnimationFrame(rafId);
-          audio.ontimeupdate = null;
-          audio.onended = null;
-          audio.onerror = null;
+          activeAudio.ontimeupdate = null;
+          activeAudio.onended = null;
+          activeAudio.onerror = null;
           resolve();
         };
 
         const checkProgress = () => {
           if (settled || dividedRunIdRef.current !== runId) {
-            if (dividedRunIdRef.current !== runId) audio.pause();
             cleanup();
             return;
           }
           if (dividedPausedRef.current) {
             return;
           }
-          if (audio.currentTime >= safeEnd - 0.04 || audio.ended) {
-            audio.pause();
+          const cur = activeAudio.currentTime;
+          const elapsedMs = performance.now() - playStartedAt;
+          const pastInitialSettle =
+            elapsedMs >= Math.min(140, sliceDurMs * 0.25) || cur < safeEnd - 0.12;
+          if (activeAudio.ended || (cur >= safeEnd - 0.04 && pastInitialSettle)) {
             cleanup();
           }
         };
@@ -1873,32 +1905,44 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           cleanup();
         };
 
-        audio.ontimeupdate = checkProgress;
-        audio.onended = onAudioEnded;
-        audio.onerror = cleanup;
-        checkTimer = window.setInterval(checkProgress, 40);
-        rafId = window.requestAnimationFrame(rafTick);
+        activeAudio.onended = onAudioEnded;
+        activeAudio.onerror = cleanup;
 
-        audio
-          .play()
-          .then(() => {
-            if (settled || dividedRunIdRef.current !== runId) {
-              audio.pause();
-              cleanup();
-              return;
-            }
-            dividedPausedRef.current = false;
-            setIsPausedAudio(false);
-            setIsPlaying(true);
-            setIsBufferingAudio(false);
-          })
-          .catch(() => {
-            setIsPlaying(false);
-            setIsPausedAudio(false);
-            setIsBufferingAudio(false);
-            setAudioStatusMsg('Browser blocked playback — tap Play to start divided parts.');
+        const startPlay = async () => {
+          while (dividedPausedRef.current && dividedRunIdRef.current === runId) {
+            await new Promise<void>((r) => window.setTimeout(r, 90));
+          }
+          if (settled || dividedRunIdRef.current !== runId) {
             cleanup();
-          });
+            return;
+          }
+          activeAudio
+            .play()
+            .then(() => {
+              if (settled || dividedRunIdRef.current !== runId) {
+                cleanup();
+                return;
+              }
+              playStartedAt = performance.now();
+              dividedPausedRef.current = false;
+              setIsPausedAudio(false);
+              setIsPlaying(true);
+              setIsBufferingAudio(false);
+              // Attach watchers strictly AFTER play() resolves so stale currentTime NEVER skips repeats!
+              activeAudio.ontimeupdate = checkProgress;
+              checkTimer = window.setInterval(checkProgress, 40);
+              rafId = window.requestAnimationFrame(rafTick);
+            })
+            .catch(() => {
+              setIsPlaying(false);
+              setIsPausedAudio(false);
+              setIsBufferingAudio(false);
+              setAudioStatusMsg('Browser blocked playback — tap Play to start divided parts.');
+              cleanup();
+            });
+        };
+
+        void startPlay();
       });
     },
     [voiceMappings]
@@ -2562,6 +2606,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
     if (newReciterId.startsWith('divided:')) {
       setCustomRangeActive(false);
+      setShowRangePopover(false);
       const pid = newReciterId.slice('divided:'.length);
       const preset = dividedPresets.find((p) => p.id === pid);
       if (preset) {
@@ -4139,6 +4184,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       customRangeActive || ayahRepeat !== 1 || rangeRepeat !== 1;
     const fromMaxAyah = fromChapter?.verses_count || 286;
     const toMaxAyah = toChapter?.verses_count || 286;
+    const isDividedReciter =
+      selectedReciterId.startsWith('divided:') && Boolean(activeDividedPreset);
 
     return (
       <div
@@ -4146,65 +4193,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           compact ? 'min-h-[46px] px-2 py-1' : 'min-h-[52px] px-2.5 sm:px-3 py-1.5'
         } shrink-0 w-full min-w-0 rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-xl flex flex-col gap-1.5`}
       >
-        {activeDividedPreset && activeDividedPreset.parts.length > 0 && (
-          <div className="w-full min-w-0 flex items-center gap-1.5 pb-1.5 border-b border-[#B6CDA2]/50 overflow-x-auto custom-scrollbar">
-            <button
-              type="button"
-              onClick={() => {
-                if (isPlaying || isPausedAudio) {
-                  togglePlaySelectedAyah();
-                } else {
-                  playAllDividedPreset(activeDividedPreset);
-                }
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-white text-[10.5px] font-bold shrink-0 ${
-                isPlaying ? 'bg-amber-700 hover:bg-amber-800' : 'bg-emerald-800 hover:bg-emerald-900'
-              }`}
-              title="Play / Pause / Resume all divided parts in sequence"
-            >
-              {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              <span>
-                {isPlaying
-                  ? 'Pause'
-                  : isPausedAudio
-                  ? 'Resume'
-                  : `All (${activeDividedPreset.parts.length})`}
-              </span>
-            </button>
-            {activeDividedPreset.parts.map((part, idx) => {
-              const isPartActive = activeDividedPartIdx === idx;
-              return (
-                <button
-                  key={part.id}
-                  type="button"
-                  onClick={() => {
-                    if (isPartActive && (isPlaying || isPausedAudio)) {
-                      togglePlaySelectedAyah();
-                      return;
-                    }
-                    playDividedPresetQueue(activeDividedPreset, idx, true);
-                  }}
-                  className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold whitespace-nowrap shrink-0 transition-colors active:scale-95 ${
-                    isPartActive
-                      ? 'bg-[#B6CDA2] border-emerald-800 text-black'
-                      : 'bg-white border-[#B6CDA2]/70 text-stone-800 hover:bg-[#EEF4DF]'
-                  }`}
-                  title={`${part.startSec}s – ${part.endSec}s`}
-                >
-                  {part.label} ({part.startSec}s–{part.endSec}s)
-                  {isPartActive && isPlaying ? ' · Playing' : isPartActive && isPausedAudio ? ' · Paused' : ''}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         <div className="w-full min-w-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
         {/* Hidden audio preloader */}
         <audio ref={preloadAudioRef} preload="auto" className="hidden" />
 
-        {/* Range & Dual Repeat Popover (Mobile/Tablet keyboard-safe inputs) */}
-        {showRangePopover && (
+        {/* Range & Dual Repeat Popover (hidden when a Divided Audio preset is active — uses its own part repeats) */}
+        {showRangePopover && !isDividedReciter && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="fixed bottom-20 right-3 sm:absolute sm:bottom-[58px] sm:right-2 z-[90] w-[calc(100vw-24px)] max-w-[350px] rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] shadow-2xl p-3 text-xs text-stone-900 space-y-2.5 whitespace-normal"
@@ -4542,10 +4536,12 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               </span>
             </div>
             {!compact && (
-              <div className="text-[10px] text-stone-600 truncate max-w-[160px]">
+              <div className="text-[10px] text-stone-600 truncate max-w-[190px]">
                 {audioStatusMsg ||
                   repeatStatusLabel ||
-                  (selectedReciterId.startsWith('divided:')
+                  (isDividedReciter && activeDividedPreset
+                    ? `${activeDividedPreset.parts.length} parts · ${activeDividedPreset.orderMode}`
+                    : selectedReciterId.startsWith('divided:')
                     ? dividedPresets.find((p) => `divided:${p.id}` === selectedReciterId)?.name ||
                       'Divided Audio'
                     : selectedReciterId.startsWith('custom:')
@@ -4652,23 +4648,25 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowRangePopover((s) => !s)}
-            title="Ayah Range & Repeat Controls"
-            className={`inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
-              hasCustomRepeat || showRangePopover
-                ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
-                : 'bg-white border-[#B6CDA2]/70 text-stone-700 hover:bg-[#B6CDA2]/20'
-            }`}
-          >
-            <Repeat className="w-3.5 h-3.5" />
-            {!compact && (
-              <span className="font-mono-tabular">
-                {ayahRepeat === 'inf' ? '∞' : ayahRepeat}×/{rangeRepeat === 'inf' ? '∞' : rangeRepeat}×
-              </span>
-            )}
-          </button>
+          {!isDividedReciter && (
+            <button
+              type="button"
+              onClick={() => setShowRangePopover((s) => !s)}
+              title="Ayah Range & Repeat Controls"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 sm:py-1 rounded-lg border text-[11px] font-bold transition-colors shrink-0 ${
+                hasCustomRepeat || showRangePopover
+                  ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                  : 'bg-white border-[#B6CDA2]/70 text-stone-700 hover:bg-[#B6CDA2]/20'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              {!compact && (
+                <span className="font-mono-tabular">
+                  {ayahRepeat === 'inf' ? '∞' : ayahRepeat}×/{rangeRepeat === 'inf' ? '∞' : rangeRepeat}×
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
