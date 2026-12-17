@@ -81,6 +81,7 @@ export default function App() {
   const [preferredDividedPreset, setPreferredDividedPreset] = useState<{
     presetId: string;
     nonce: number;
+    autoPlay?: boolean;
   } | null>(null);
   const [revisionMasks, setRevisionMasks] = useState<QuarterMaskMap>(() =>
     loadLocalRevisionMasks()
@@ -374,7 +375,7 @@ export default function App() {
   };
 
   const handleUsePresetInMushaf = useCallback(
-    (preset: DividedAyahPreset) => {
+    (preset: DividedAyahPreset, autoPlay = true) => {
       const firstPart = preset.parts[0];
       const targetSurah = firstPart?.surahNumber || preset.surah || 1;
       const targetAyah =
@@ -385,7 +386,10 @@ export default function App() {
         chapters.find((c) => c.id === targetSurah)?.pages?.[0] ||
         1;
 
-      setPreferredDividedPreset({ presetId: preset.id, nonce: Date.now() });
+      setDividedPresets((prev) => [preset, ...prev.filter((p) => p.id !== preset.id)]);
+      setActiveRecitationConfig(null);
+      setActivePlayingAyahKey(null);
+      setPreferredDividedPreset({ presetId: preset.id, nonce: Date.now(), autoPlay });
       setExternalJump({
         page: fallbackPage,
         ayahKey: targetAyahKey,
@@ -738,14 +742,11 @@ export default function App() {
         )}
 
         {activeView === 'audio-division' && (
-          <div className="max-w-[1440px] mx-auto px-2.5 sm:px-4 py-3 sm:py-4">
-            <button
-              type="button"
-              onClick={() => setActiveView('dashboard')}
-              className="relative z-10 mb-3 px-3.5 py-1.5 text-xs rounded-lg bg-[#FCF9F0] border-2 border-[#B6CDA2] text-stone-900 font-semibold hover:bg-[#B6CDA2]/20 transition-colors"
-            >
-              ← العودة للمصحف
-            </button>
+          <div
+            className={`w-full max-w-[1440px] mx-auto px-1.5 sm:px-3 py-1.5 sm:py-2 flex flex-col overflow-hidden ${
+              hideTopHeader ? 'h-[100dvh]' : 'h-[calc(100dvh-49px)]'
+            } ${activeRecitationConfig ? 'pb-16' : ''}`}
+          >
             <AudioDivisionView
               chapters={chapters}
               reciters={reciters}
@@ -759,10 +760,15 @@ export default function App() {
               onDividedPresetsChange={(next, activePresetId) => {
                 setDividedPresets(next);
                 if (activePresetId) {
-                  setPreferredDividedPreset({ presetId: activePresetId, nonce: Date.now() });
+                  setPreferredDividedPreset({
+                    presetId: activePresetId,
+                    nonce: Date.now(),
+                    autoPlay: false,
+                  });
                 }
               }}
               onUsePresetInMushaf={handleUsePresetInMushaf}
+              onBackToMushaf={() => setActiveView('dashboard')}
               firebaseUser={firebaseUser}
             />
           </div>

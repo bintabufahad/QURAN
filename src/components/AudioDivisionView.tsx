@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Scissors,
   Play,
+  Pause,
   Square,
   Mic,
   Upload,
@@ -17,6 +18,9 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  ArrowLeft,
   ListChecks,
   Layers,
   RotateCcw,
@@ -43,7 +47,12 @@ import {
   saveDividedAyahPreset,
   saveVoiceMappingWithBlob,
 } from '../utils/audioDivisionStore';
-import { getAudioBlobUrl, saveAudioBlob, saveCustomAudioMeta } from '../utils/customAudioStore';
+import {
+  getAudioBlobUrl,
+  loadCustomAudioMeta,
+  saveAudioBlob,
+  saveCustomAudioMeta,
+} from '../utils/customAudioStore';
 import {
   deleteVoiceRecordingFromCloud,
   syncDivisionPresetToCloud,
@@ -61,7 +70,8 @@ interface AudioDivisionViewProps {
   onVoiceMappingsChange: (next: CustomVoiceMapping[]) => void;
   dividedPresets?: DividedAyahPreset[];
   onDividedPresetsChange?: (next: DividedAyahPreset[], activePresetId?: string) => void;
-  onUsePresetInMushaf?: (preset: DividedAyahPreset) => void;
+  onUsePresetInMushaf?: (preset: DividedAyahPreset, autoPlay?: boolean) => void;
+  onBackToMushaf?: () => void;
   firebaseUser?: User | null;
 }
 
@@ -111,7 +121,9 @@ function buildInitialPartsFromWords(
   previousParts?: DividedAyahPart[]
 ): DividedAyahPart[] {
   if (words.length === 0) return [];
-  const boundaries = [0, ...splitPoints.filter((n) => n > 0 && n < words.length), words.length];
+  const validSplits = splitPoints.filter((n) => n > 0 && n < words.length);
+  if (validSplits.length === 0) return [];
+  const boundaries = [0, ...validSplits, words.length];
   const uniqueBounds = Array.from(new Set(boundaries)).sort((a, b) => a - b);
 
   const segByWord = new Map<number, WordTimingSegment>();
@@ -196,6 +208,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   dividedPresets: externalDividedPresets,
   onDividedPresetsChange,
   onUsePresetInMushaf,
+  onBackToMushaf,
   firebaseUser = null,
 }) => {
   const parsedSeed = useMemo(() => {
@@ -252,6 +265,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const [sourceAudioUrl, setSourceAudioUrl] = useState<string | null>(null);
   const [uploadedAudioName, setUploadedAudioName] = useState<string | null>(null);
   const [isPlayingSeq, setIsPlayingSeq] = useState(false);
+  const [isPausedSeq, setIsPausedSeq] = useState(false);
+  const [activePlaybackTarget, setActivePlaybackTarget] = useState<'track' | 'queue' | 'single' | null>(null);
+  const [activeSinglePartIdx, setActiveSinglePartIdx] = useState<number | null>(null);
   const [playStatus, setPlayStatus] = useState<string | null>(null);
 
   // Upload Guided Prompt Draft
@@ -262,6 +278,24 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   );
   const [presetName, setPresetName] = useState('');
   const [isMaximized, setIsMaximized] = useState(false);
+
+  // Viewport-Fit Layout & Tactile Feedback states
+  const [mobileStudioTab, setMobileStudioTab] = useState<'divide' | 'voice'>('divide');
+  const [isSetupOpen, setIsSetupOpen] = useState<boolean>(
+    !(initialCustomAudioId || (initialAyahKey && initialAyahKey.includes(':')))
+  );
+  const [showScopeText, setShowScopeText] = useState<boolean>(true);
+  const [cutFlash, setCutFlash] = useState<{
+    nonce: number;
+    label: string;
+    tone: 'success' | 'warn';
+    partId?: string;
+  } | null>(null);
+  const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
+  const [presetSavedFlash, setPresetSavedFlash] = useState(false);
+  const [resetFlash, setResetFlash] = useState(false);
+  const [nowFlashKey, setNowFlashKey] = useState<string | null>(null);
+  const [voiceSavedId, setVoiceSavedId] = useState<string | null>(null);
 
   // Personal Voice Recording Studio state
   const [voiceTargetAyahNum, setVoiceTargetAyahNum] = useState<number>(parsedSeed?.ayah || 1);
@@ -282,15 +316,62 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const rafRef = useRef<number | null>(null);
   const backupIntervalRef = useRef<number | null>(null);
   const playRunIdRef = useRef<number>(0);
+  const pausedGateRef = useRef<boolean>(false);
+  const resumeWatcherRef = useRef<(() => void) | null>(null);
+
+  const partsRef = useRef<DividedAyahPart[]>(parts);
+  partsRef.current = parts;
+  const partCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const feedbackTimersRef = useRef<number[]>([]);
 
   const uploadAudioInputRef = useRef<HTMLInputElement | null>(null);
   const uploadVoiceRef = useRef<HTMLInputElement | null>(null);
   const sessionUploadFileRef = useRef<File | null>(null);
-  const promotingSessionUploadRef = useRef<boolean>(false);
+  const promotingPromiseRef = useRef<Promise<string | null> | null>(null);
+  const activeWorkPresetIdRef = useRef<string | null>(null);
   const lastAutoSyncedSigRef = useRef<string>('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms);
+    feedbackTimersRef.current.push(id);
+    return id;
+  }, []);
+
+  const triggerCutFlash = useCallback(
+    (label: string, tone: 'success' | 'warn', partId?: string) => {
+      const nonce = Date.now();
+      setCutFlash({ nonce, label, tone, partId });
+      if (partId) {
+        setHighlightedPartId(partId);
+        scheduleTimer(() => {
+          setHighlightedPartId((cur) => (cur === partId ? null : cur));
+        }, 1450);
+      }
+      scheduleTimer(() => {
+        setCutFlash((cur) => (cur?.nonce === nonce ? null : cur));
+      }, 1250);
+    },
+    [scheduleTimer]
+  );
+
+  useEffect(() => {
+    return () => {
+      feedbackTimersRef.current.forEach((id) => window.clearTimeout(id));
+      feedbackTimersRef.current = [];
+    };
+  }, []);
+
+  // Scroll the newly created/marked part into view inside the internal parts scroll container
+  useEffect(() => {
+    if (!highlightedPartId) return;
+    const el = partCardRefs.current.get(highlightedPartId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [highlightedPartId, parts.length]);
 
   useEffect(() => {
     if (externalDividedPresets) {
@@ -478,12 +559,16 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     // Case 1: Saved Custom Audio Source (`custom:<id>`)
     if (reciterId.startsWith('custom:')) {
       const cid = reciterId.slice('custom:'.length);
-      const src = customAudioSources.find((s) => s.id === cid);
-      if (!src) return;
+      const src =
+        customAudioSources.find((s) => s.id === cid) ||
+        loadCustomAudioMeta().find((s) => s.id === cid);
       (async () => {
-        const resolvedUrl = src.isLocalUpload ? await getAudioBlobUrl(src.id) : src.url || null;
+        const resolvedUrl =
+          src && !src.isLocalUpload
+            ? src.url || null
+            : await getAudioBlobUrl(cid);
         if (cancelled || !resolvedUrl) return;
-        setUploadedAudioName(src.label);
+        if (src?.label) setUploadedAudioName(src.label);
         setSourceAudioUrl(resolvedUrl);
         setAyahStartOffset(0);
         probeUrlDuration(resolvedUrl);
@@ -593,47 +678,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     );
   }, [scopeType, ayahData, splitPoints, audioDuration, wordSegments, manualBoundaryOverrides]);
 
-  // Ensure Whole-Surah / Ayah-Range / Page scope initializes with 1 clean full track in Custom Parts mode (ZERO guessed divisions!)
-  useEffect(() => {
-    if (scopeType === 'ayah') return;
-    if (divisionMethod === 'custom-parts' && sourceAudioUrl && audioDuration > 0 && parts.length === 0) {
-      const labelTitle =
-        scopeType === 'page' && pageStart
-          ? pageEnd && pageEnd > pageStart
-            ? `Pages ${pageStart}–${pageEnd}`
-            : `Page ${pageStart}`
-          : scopeType === 'ayah-range' && surah
-          ? `Surah ${surah} (${rangeFromAyah}–${rangeToAyah})`
-          : currentChapter
-          ? `Surah ${currentChapter.name_arabic}`
-          : 'Full Recording';
-
-      setParts([
-        {
-          id: `part-whole-${Date.now()}`,
-          label: 'Part 1',
-          wordStart: 1,
-          wordEnd: 1,
-          arabicSnippet: `${labelTitle} · Complete Track`,
-          startSec: 0,
-          endSec: Number(audioDuration.toFixed(2)),
-          repeatCount: 1,
-        },
-      ]);
-    }
-  }, [
-    scopeType,
-    divisionMethod,
-    sourceAudioUrl,
-    audioDuration,
-    parts.length,
-    pageStart,
-    pageEnd,
-    surah,
-    rangeFromAyah,
-    rangeToAyah,
-    currentChapter,
-  ]);
+  // Keep parts empty on Surah/Range/Page selection until user explicitly creates a cut!
 
   useEffect(() => {
     return () => {
@@ -672,15 +717,57 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     [ayahData, wordSegments, audioDuration]
   );
 
-  const stopPlayback = useCallback(() => {
-    playRunIdRef.current += 1;
+  const stopPlayback = useCallback(
+    (resetCursor = false) => {
+      playRunIdRef.current += 1;
+      pausedGateRef.current = false;
+      resumeWatcherRef.current = null;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (backupIntervalRef.current) {
+        window.clearInterval(backupIntervalRef.current);
+        backupIntervalRef.current = null;
+      }
+      if (playerAudioRef.current) {
+        playerAudioRef.current.pause();
+        if (resetCursor && playerAudioRef.current.readyState >= 1) {
+          try {
+            playerAudioRef.current.currentTime = ayahStartOffset;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (voiceAudioRef.current) {
+        voiceAudioRef.current.pause();
+        if (resetCursor && voiceAudioRef.current.readyState >= 1) {
+          try {
+            voiceAudioRef.current.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (resetCursor) {
+        setCurrentPlaySec(0);
+      }
+      setIsPlayingSeq(false);
+      setIsPausedSeq(false);
+      setActivePlaybackTarget(null);
+      setActiveSinglePartIdx(null);
+      setPlayStatus(null);
+      setActiveSpokenWordIndex(null);
+    },
+    [ayahStartOffset]
+  );
+
+  const pausePlayback = useCallback(() => {
+    pausedGateRef.current = true;
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
-    }
-    if (backupIntervalRef.current) {
-      window.clearInterval(backupIntervalRef.current);
-      backupIntervalRef.current = null;
     }
     if (playerAudioRef.current) {
       playerAudioRef.current.pause();
@@ -689,8 +776,22 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       voiceAudioRef.current.pause();
     }
     setIsPlayingSeq(false);
+    setIsPausedSeq(true);
+    setPlayStatus('Paused — tap Resume to continue or Stop to reset');
+  }, []);
+
+  const resumePlayback = useCallback(() => {
+    if (!pausedGateRef.current) return;
+    pausedGateRef.current = false;
+    setIsPausedSeq(false);
+    setIsPlayingSeq(true);
     setPlayStatus(null);
-    setActiveSpokenWordIndex(null);
+    if (voiceAudioRef.current && voiceAudioRef.current.src && !voiceAudioRef.current.ended) {
+      voiceAudioRef.current.play().catch(() => {});
+    } else if (playerAudioRef.current) {
+      playerAudioRef.current.play().catch(() => {});
+    }
+    resumeWatcherRef.current?.();
   }, []);
 
   // Bulletproof playback engine for playing single parts, sequential multi-part queues, cumulative loops, and custom uploaded blobs
@@ -820,12 +921,13 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       if (playRunIdRef.current !== runId) return;
 
-      // 3. Play window & monitor both RAF + interval until absEnd or ended
+      // 3. Play window & monitor both RAF + interval until absEnd or ended (suspends cleanly when paused!)
       await new Promise<void>((resolve) => {
         let finished = false;
         const finish = () => {
           if (finished) return;
           finished = true;
+          resumeWatcherRef.current = null;
           if (rafRef.current) {
             cancelAnimationFrame(rafRef.current);
             rafRef.current = null;
@@ -839,7 +941,10 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           resolve();
         };
 
-        const onEnded = () => finish();
+        const onEnded = () => {
+          if (pausedGateRef.current) return;
+          finish();
+        };
         audio.addEventListener('ended', onEnded);
         audio.addEventListener('error', onEnded);
 
@@ -848,6 +953,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           if (playRunIdRef.current !== runId) {
             audio.pause();
             finish();
+            return;
+          }
+          if (pausedGateRef.current) {
             return;
           }
           const rel = Math.max(0, audio.currentTime - ayahStartOffset);
@@ -863,9 +971,15 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         };
 
         const rafLoop = () => {
-          if (finished) return;
+          if (finished || pausedGateRef.current) return;
           checkProgress();
-          if (!finished) {
+          if (!finished && !pausedGateRef.current) {
+            rafRef.current = requestAnimationFrame(rafLoop);
+          }
+        };
+
+        resumeWatcherRef.current = () => {
+          if (!finished && !pausedGateRef.current && !rafRef.current) {
             rafRef.current = requestAnimationFrame(rafLoop);
           }
         };
@@ -878,7 +992,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               finish();
               return;
             }
-            rafRef.current = requestAnimationFrame(rafLoop);
+            if (!pausedGateRef.current) {
+              rafRef.current = requestAnimationFrame(rafLoop);
+            }
             backupIntervalRef.current = window.setInterval(checkProgress, 100);
           })
           .catch(() => {
@@ -893,12 +1009,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const handlePlayFullTrackWithCursor = async () => {
     stopPlayback();
     const runId = playRunIdRef.current;
+    setActivePlaybackTarget('track');
+    setActiveSinglePartIdx(null);
+    setIsPausedSeq(false);
     setIsPlayingSeq(true);
     setPlayStatus('Playing audio — tap ✂️ Cut Here while listening');
     await playTimeWindowOnce(0, Math.max(1, audioDuration || 3600), runId);
     if (playRunIdRef.current === runId) {
       playerAudioRef.current?.pause();
       setIsPlayingSeq(false);
+      setIsPausedSeq(false);
+      setActivePlaybackTarget(null);
       setPlayStatus(null);
       setActiveSpokenWordIndex(null);
     }
@@ -918,6 +1039,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const toggleSplitAfterWord = (wordArrayIdx: number, customCutSec?: number) => {
     const splitBoundary = wordArrayIdx + 1;
+    const currentlySplit = splitPoints.includes(splitBoundary);
     setSplitPoints((prev) => {
       const exists = prev.includes(splitBoundary);
       if (exists && customCutSec === undefined) {
@@ -930,6 +1052,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         ...prev,
         [splitBoundary]: Number(customCutSec.toFixed(2)),
       }));
+    }
+    if (customCutSec === undefined) {
+      triggerCutFlash(
+        currentlySplit ? `Removed cut #${splitBoundary}` : `✓ Split at word ${splitBoundary}`,
+        currentlySplit ? 'warn' : 'success'
+      );
     }
   };
 
@@ -958,8 +1086,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       if (!activeVerse) return;
 
       const prevVerse = markingAyahIdx > 0 ? scopeVerses[markingAyahIdx - 1] : undefined;
+      const currentParts = partsRef.current;
       const prevPart = prevVerse
-        ? parts.find(
+        ? currentParts.find(
             (p) =>
               p.id === `ayah-part-${prevVerse.verse_key}` ||
               (p.surahNumber === Number(prevVerse.verse_key.split(':')[0]) &&
@@ -986,114 +1115,141 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         repeatCount: 1,
       };
 
-      setParts((prev) => {
-        const filtered = prev.filter((p) => p.id !== newPart.id);
-        return [...filtered, newPart].sort((a, b) => a.startSec - b.startSec);
-      });
+      const nextParts = [...currentParts.filter((p) => p.id !== newPart.id), newPart].sort(
+        (a, b) => a.startSec - b.startSec
+      );
+      const createdIdx = Math.max(
+        0,
+        nextParts.findIndex((p) => p.id === newPart.id)
+      );
+      setParts(nextParts);
+      setFocusedPartIdx(createdIdx);
 
       const nextIdx = Math.min(scopeVerses.length - 1, markingAyahIdx + 1);
       setMarkingAyahIdx(nextIdx);
       setPlayStatus(`Marked ${activeVerse.verse_key} (${startSec}s → ${safeEnd}s)`);
+      triggerCutFlash(`✓ Marked ${activeVerse.verse_key} (${safeEnd}s)`, 'success', newPart.id);
       return;
     }
 
     // 2. Whole Surah / Ayah-Range / Page Custom Parts Mode
     if (scopeType !== 'ayah' && divisionMethod === 'custom-parts') {
-      let addedNewCut = true;
-      setParts((prev) => {
-        const dur = Number(Math.max(cutSec + 1, liveDur || audioDuration || cutSec + 2).toFixed(2));
-        if (prev.length === 0) {
-          return [
-            {
-              id: `part-1-${Date.now()}`,
-              label: 'Part 1',
-              wordStart: 1,
-              wordEnd: 1,
-              arabicSnippet: `Segment (0s – ${cutSec}s)`,
-              startSec: 0,
-              endSec: cutSec,
-              repeatCount: 1,
-            },
-            {
-              id: `part-2-${Date.now() + 1}`,
-              label: 'Part 2',
-              wordStart: 1,
-              wordEnd: 1,
-              arabicSnippet: `Segment (${cutSec}s – ${dur}s)`,
-              startSec: cutSec,
-              endSec: dur,
-              repeatCount: 1,
-            },
-          ];
-        }
+      const prev = partsRef.current;
+      const dur = Number(Math.max(cutSec + 1, liveDur || audioDuration || cutSec + 2).toFixed(2));
 
-        const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
-        const insideIdx = sorted.findIndex(
-          (p) => cutSec > p.startSec + 0.15 && cutSec < p.endSec - 0.15
-        );
-
-        if (insideIdx >= 0) {
-          const target = sorted[insideIdx];
-          const tailEnd = Number(Math.max(target.endSec, liveDur || target.endSec).toFixed(2));
-          const firstHalf: DividedAyahPart = {
-            ...target,
-            endSec: cutSec,
-            arabicSnippet:
-              target.arabicSnippet.includes('Complete Track') || target.arabicSnippet.startsWith('Segment (')
-                ? `Segment (${target.startSec}s – ${cutSec}s)`
-                : target.arabicSnippet,
-          };
-          const secondHalf: DividedAyahPart = {
-            id: `part-${Date.now()}-${sorted.length + 1}`,
-            label: `Part ${insideIdx + 2}`,
+      if (prev.length === 0) {
+        const p1Id = `part-1-${Date.now()}`;
+        const p2Id = `part-2-${Date.now() + 1}`;
+        const nextParts: DividedAyahPart[] = [
+          {
+            id: p1Id,
+            label: 'Part 1',
             wordStart: 1,
             wordEnd: 1,
-            arabicSnippet: `Segment (${cutSec}s – ${tailEnd}s)`,
-            startSec: cutSec,
-            endSec: tailEnd,
-            repeatCount: 1,
-          };
-
-          const next = [...sorted];
-          next.splice(insideIdx, 1, firstHalf, secondHalf);
-          return next.map((p, idx) => ({ ...p, label: `Part ${idx + 1}` }));
-        }
-
-        // If cutSec is at or beyond the last part's start (e.g. previous endSec was an estimate before duration loaded),
-        // close the last part at cutSec and append a new part!
-        const last = sorted[sorted.length - 1];
-        if (cutSec > last.startSec + 0.15) {
-          const nextTailEnd = Number(Math.max(cutSec + 1, dur).toFixed(2));
-          const updatedLast: DividedAyahPart = {
-            ...last,
+            arabicSnippet: `Segment (0s – ${cutSec}s)`,
+            startSec: 0,
             endSec: cutSec,
-            arabicSnippet:
-              last.arabicSnippet.includes('Complete Track') || last.arabicSnippet.startsWith('Segment (')
-                ? `Segment (${last.startSec}s – ${cutSec}s)`
-                : last.arabicSnippet,
-          };
-          const newTail: DividedAyahPart = {
-            id: `part-${Date.now()}-${sorted.length + 1}`,
-            label: `Part ${sorted.length + 1}`,
+            repeatCount: 1,
+          },
+          {
+            id: p2Id,
+            label: 'Part 2',
             wordStart: 1,
             wordEnd: 1,
-            arabicSnippet: `Segment (${cutSec}s – ${nextTailEnd}s)`,
+            arabicSnippet: `Segment (${cutSec}s – ${dur}s)`,
             startSec: cutSec,
-            endSec: nextTailEnd,
+            endSec: dur,
             repeatCount: 1,
-          };
-          const next = [...sorted.slice(0, -1), updatedLast, newTail];
-          return next.map((p, idx) => ({ ...p, label: `Part ${idx + 1}` }));
-        }
+          },
+        ];
+        setParts(nextParts);
+        setFocusedPartIdx(1);
+        setPlayStatus(`Cut #1 added at ${cutSec}s (2 parts)`);
+        triggerCutFlash(`✓ Cut #1 (${cutSec}s) → 2 parts`, 'success', p2Id);
+        return;
+      }
 
-        addedNewCut = false;
-        return prev;
-      });
-      setPlayStatus(
-        addedNewCut
-          ? `Split added at ${cutSec}s`
-          : `Play past ${cutSec}s before cutting again`
+      const sorted = [...prev].sort((a, b) => a.startSec - b.startSec);
+      const insideIdx = sorted.findIndex(
+        (p) => cutSec > p.startSec + 0.15 && cutSec < p.endSec - 0.15
       );
+
+      if (insideIdx >= 0) {
+        const target = sorted[insideIdx];
+        const tailEnd = Number(Math.max(target.endSec, liveDur || target.endSec).toFixed(2));
+        const firstHalf: DividedAyahPart = {
+          ...target,
+          endSec: cutSec,
+          arabicSnippet:
+            target.arabicSnippet.includes('Complete Track') || target.arabicSnippet.startsWith('Segment (')
+              ? `Segment (${target.startSec}s – ${cutSec}s)`
+              : target.arabicSnippet,
+        };
+        const secondHalfId = `part-${Date.now()}-${sorted.length + 1}`;
+        const secondHalf: DividedAyahPart = {
+          id: secondHalfId,
+          label: `Part ${insideIdx + 2}`,
+          wordStart: 1,
+          wordEnd: 1,
+          arabicSnippet: `Segment (${cutSec}s – ${tailEnd}s)`,
+          startSec: cutSec,
+          endSec: tailEnd,
+          repeatCount: 1,
+        };
+
+        const rawNext = [...sorted];
+        rawNext.splice(insideIdx, 1, firstHalf, secondHalf);
+        const nextParts = rawNext.map((p, idx) => ({ ...p, label: `Part ${idx + 1}` }));
+        setParts(nextParts);
+        setFocusedPartIdx(insideIdx + 1);
+        setPlayStatus(`Cut at ${cutSec}s (${nextParts.length} parts)`);
+        triggerCutFlash(
+          `✓ Cut at ${cutSec}s → ${nextParts.length} parts`,
+          'success',
+          secondHalfId
+        );
+        return;
+      }
+
+      const last = sorted[sorted.length - 1];
+      if (cutSec > last.startSec + 0.15) {
+        const nextTailEnd = Number(Math.max(cutSec + 1, dur).toFixed(2));
+        const updatedLast: DividedAyahPart = {
+          ...last,
+          endSec: cutSec,
+          arabicSnippet:
+            last.arabicSnippet.includes('Complete Track') || last.arabicSnippet.startsWith('Segment (')
+              ? `Segment (${last.startSec}s – ${cutSec}s)`
+              : last.arabicSnippet,
+        };
+        const newTailId = `part-${Date.now()}-${sorted.length + 1}`;
+        const newTail: DividedAyahPart = {
+          id: newTailId,
+          label: `Part ${sorted.length + 1}`,
+          wordStart: 1,
+          wordEnd: 1,
+          arabicSnippet: `Segment (${cutSec}s – ${nextTailEnd}s)`,
+          startSec: cutSec,
+          endSec: nextTailEnd,
+          repeatCount: 1,
+        };
+        const nextParts = [...sorted.slice(0, -1), updatedLast, newTail].map((p, idx) => ({
+          ...p,
+          label: `Part ${idx + 1}`,
+        }));
+        setParts(nextParts);
+        setFocusedPartIdx(nextParts.length - 1);
+        setPlayStatus(`Cut at ${cutSec}s (${nextParts.length} parts)`);
+        triggerCutFlash(
+          `✓ Cut at ${cutSec}s → ${nextParts.length} parts`,
+          'success',
+          newTailId
+        );
+        return;
+      }
+
+      setPlayStatus(`Play or scrub past ${last.startSec}s before cutting again`);
+      triggerCutFlash(`Move past ${last.startSec}s first`, 'warn');
       return;
     }
 
@@ -1123,6 +1279,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
       }
       if (foundAlt === null) {
         setPlayStatus('All word boundaries in this Ayah are already split');
+        triggerCutFlash('All words already split', 'warn');
         return;
       }
       splitAfterIdx = foundAlt;
@@ -1130,6 +1287,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
     toggleSplitAfterWord(splitAfterIdx, cutSec);
     setPlayStatus(`Split after Word ${splitAfterIdx + 1} at ${cutSec}s`);
+    triggerCutFlash(`✓ Cut after Word ${splitAfterIdx + 1} (${cutSec}s)`, 'success');
   };
 
   const handlePlaySinglePart = async (partIdx: number) => {
@@ -1138,6 +1296,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     stopPlayback();
     const runId = playRunIdRef.current;
     setFocusedPartIdx(partIdx);
+    setActivePlaybackTarget('single');
+    setActiveSinglePartIdx(partIdx);
+    setIsPausedSeq(false);
     setIsPlayingSeq(true);
 
     const reps = part.repeatCount === 'inf' ? 999 : Math.max(1, Number(part.repeatCount) || 1);
@@ -1152,6 +1313,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     if (playRunIdRef.current === runId) {
       playerAudioRef.current?.pause();
       setIsPlayingSeq(false);
+      setIsPausedSeq(false);
+      setActivePlaybackTarget(null);
+      setActiveSinglePartIdx(null);
       setPlayStatus(null);
       setActiveSpokenWordIndex(null);
     }
@@ -1167,6 +1331,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     const queue = [...parts];
     stopPlayback();
     const runId = playRunIdRef.current;
+    setActivePlaybackTarget('queue');
+    setActiveSinglePartIdx(null);
+    setIsPausedSeq(false);
     setIsPlayingSeq(true);
 
     const outerLoops = loopCount === 'inf' ? 999 : Math.max(1, Number(loopCount) || 1);
@@ -1199,6 +1366,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     if (playRunIdRef.current === runId) {
       playerAudioRef.current?.pause();
       setIsPlayingSeq(false);
+      setIsPausedSeq(false);
+      setActivePlaybackTarget(null);
+      setActiveSinglePartIdx(null);
       setPlayStatus(null);
       setActiveSpokenWordIndex(null);
     }
@@ -1276,6 +1446,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     setParts([]);
     setSplitPoints([]);
     setManualBoundaryOverrides({});
+    activeWorkPresetIdRef.current = null;
+    lastAutoSyncedSigRef.current = '';
     setMarkingAyahIdx(0);
     setCurrentPlaySec(0);
     setAyahStartOffset(0);
@@ -1319,7 +1491,8 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             ? Math.max(pendingUpload.pageStart, pendingUpload.pageEnd)
             : ch?.pages[1] || ch?.pages[0],
       };
-      const updated = [meta, ...customAudioSources];
+      const baseList = customAudioSources.length > 0 ? customAudioSources : loadCustomAudioMeta();
+      const updated = [meta, ...baseList.filter((c) => c.id !== id)];
       saveCustomAudioMeta(updated);
       onUpdateCustomAudioSources?.(updated);
       sessionUploadFileRef.current = null;
@@ -1330,58 +1503,70 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     }
 
     setPendingUpload(null);
+    setIsSetupOpen(false);
+    setMobileStudioTab('divide');
   };
 
   const promoteSessionUploadToLibrary = useCallback(async (): Promise<string | null> => {
-    const file = sessionUploadFileRef.current;
-    if (!file || promotingSessionUploadRef.current) return null;
-    promotingSessionUploadRef.current = true;
-    try {
-      const id = `custom-${Date.now()}`;
-      await saveAudioBlob(id, file);
-      const ch = surah ? chapters.find((c) => c.id === surah) : undefined;
-      const matchedPageCh =
-        scopeType === 'page' && pageStart
-          ? chapters.find((c) => pageStart >= c.pages[0] && pageStart <= c.pages[1])
-          : undefined;
-
-      const meta: CustomAudioSource = {
-        id,
-        label: uploadedAudioName || file.name.replace(/\.[^.]+$/, ''),
-        fileName: file.name,
-        isLocalUpload: true,
-        scopeType: scopeType === 'ayah' ? 'ayah-range' : scopeType,
-        surah: surah || matchedPageCh?.id,
-        startAyah:
-          scopeType === 'ayah'
-            ? ayah || 1
-            : scopeType === 'ayah-range'
-            ? rangeFromAyah
-            : 1,
-        endAyah:
-          scopeType === 'ayah'
-            ? ayah || 1
-            : scopeType === 'ayah-range'
-            ? rangeToAyah
-            : ch?.verses_count || 1,
-        pageStart: scopeType === 'page' ? pageStart || 1 : ch?.pages[0],
-        pageEnd:
-          scopeType === 'page'
-            ? Math.max(pageStart || 1, pageEnd || pageStart || 1)
-            : ch?.pages[1] || ch?.pages[0],
-      };
-      const updated = [meta, ...customAudioSources];
-      saveCustomAudioMeta(updated);
-      onUpdateCustomAudioSources?.(updated);
-      sessionUploadFileRef.current = null;
-      setReciterId(`custom:${id}`);
-      return id;
-    } catch {
-      return null;
-    } finally {
-      promotingSessionUploadRef.current = false;
+    if (promotingPromiseRef.current) {
+      return promotingPromiseRef.current;
     }
+    const file = sessionUploadFileRef.current;
+    if (!file) {
+      return reciterId.startsWith('custom:') ? reciterId.slice('custom:'.length) : null;
+    }
+    const runPromotion = (async (): Promise<string | null> => {
+      try {
+        const id = `custom-${Date.now()}`;
+        await saveAudioBlob(id, file);
+        const ch = surah ? chapters.find((c) => c.id === surah) : undefined;
+        const matchedPageCh =
+          scopeType === 'page' && pageStart
+            ? chapters.find((c) => pageStart >= c.pages[0] && pageStart <= c.pages[1])
+            : undefined;
+
+        const meta: CustomAudioSource = {
+          id,
+          label: uploadedAudioName || file.name.replace(/\.[^.]+$/, ''),
+          fileName: file.name,
+          isLocalUpload: true,
+          scopeType: scopeType === 'ayah' ? 'ayah-range' : scopeType,
+          surah: surah || matchedPageCh?.id,
+          startAyah:
+            scopeType === 'ayah'
+              ? ayah || 1
+              : scopeType === 'ayah-range'
+              ? rangeFromAyah
+              : 1,
+          endAyah:
+            scopeType === 'ayah'
+              ? ayah || 1
+              : scopeType === 'ayah-range'
+              ? rangeToAyah
+              : ch?.verses_count || 1,
+          pageStart: scopeType === 'page' ? pageStart || 1 : ch?.pages[0],
+          pageEnd:
+            scopeType === 'page'
+              ? Math.max(pageStart || 1, pageEnd || pageStart || 1)
+              : ch?.pages[1] || ch?.pages[0],
+        };
+        const baseList = customAudioSources.length > 0 ? customAudioSources : loadCustomAudioMeta();
+        const updated = [meta, ...baseList.filter((c) => c.id !== id)];
+        saveCustomAudioMeta(updated);
+        onUpdateCustomAudioSources?.(updated);
+        sessionUploadFileRef.current = null;
+        setReciterId(`custom:${id}`);
+        return id;
+      } catch {
+        return null;
+      } finally {
+        promotingPromiseRef.current = null;
+      }
+    })();
+    promotingPromiseRef.current = runPromotion;
+    return runPromotion;
   }, [
+    reciterId,
     surah,
     ayah,
     scopeType,
@@ -1397,14 +1582,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
   const buildCurrentPresetPayload = useCallback(
     (presetId: string, customIdOverride?: string): DividedAyahPreset => {
-      const effectiveReciterId = customIdOverride ? `custom:${customIdOverride}` : reciterId || '__custom__';
+      const effectiveReciterId = customIdOverride
+        ? `custom:${customIdOverride}`
+        : reciterId || '__custom__';
       const customAudioId =
         customIdOverride ||
         (effectiveReciterId.startsWith('custom:')
           ? effectiveReciterId.slice('custom:'.length)
           : undefined);
       const customMeta = customAudioId
-        ? customAudioSources.find((c) => c.id === customAudioId)
+        ? customAudioSources.find((c) => c.id === customAudioId) ||
+          loadCustomAudioMeta().find((c) => c.id === customAudioId)
         : undefined;
       const reciterMeta = reciters.find((r) => r.id === effectiveReciterId);
       const sourceLabel =
@@ -1427,6 +1615,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
 
       const firstSurah =
         surah ||
+        customMeta?.surah ||
         parts.find((p) => p.surahNumber)?.surahNumber ||
         Number(scopeVerses[0]?.verse_key?.split(':')[0]) ||
         1;
@@ -1501,9 +1690,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   // Auto-save working divisions immediately so switching back to Mushaf NEVER loses them!
   useEffect(() => {
     const hasMeaningfulSplit =
-      (scopeType !== 'ayah' && divisionMethod === 'ayah-by-ayah' && parts.length >= 1) ||
-      (scopeType !== 'ayah' && divisionMethod === 'custom-parts' && parts.length > 1) ||
-      (scopeType === 'ayah' && parts.length > 1);
+      (scopeType !== 'ayah' && parts.length >= 1) ||
+      (scopeType === 'ayah' &&
+        (parts.length > 1 ||
+          splitPoints.length > 0 ||
+          Object.keys(manualBoundaryOverrides).length > 0 ||
+          parts.some((p) => p.repeatCount !== 1 || Boolean(p.useVoiceMappingId))));
 
     if (!hasMeaningfulSplit || !sourceAudioUrl) return;
 
@@ -1529,15 +1721,19 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     lastAutoSyncedSigRef.current = sig;
 
     const cleanSourceKey = (reciterId || 'audio').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const autoId = `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
+    const autoId =
+      activeWorkPresetIdRef.current ||
+      `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
+    activeWorkPresetIdRef.current = autoId;
     const preset = buildCurrentPresetPayload(autoId);
     const next = saveDividedAyahPreset(preset);
     setSavedPresets(next);
     onDividedPresetsChange?.(next, preset.id);
   }, [
     parts,
+    splitPoints.length,
+    manualBoundaryOverrides,
     scopeType,
-    divisionMethod,
     sourceAudioUrl,
     reciterId,
     surah,
@@ -1556,18 +1752,19 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
   const handleSavePreset = async () => {
     if (parts.length === 0) return;
     let promotedId: string | undefined;
-    if (reciterId === '__session_upload__' && sessionUploadFileRef.current) {
+    if (reciterId === '__session_upload__' || sessionUploadFileRef.current || promotingPromiseRef.current) {
       promotedId = (await promoteSessionUploadToLibrary()) || undefined;
     }
-    const preset = buildCurrentPresetPayload(
-      `div-${surah || pageStart || 'custom'}-${Date.now()}`,
-      promotedId
-    );
+    const newId = `div-${surah || pageStart || 'custom'}-${Date.now()}`;
+    const preset = buildCurrentPresetPayload(newId, promotedId);
+    activeWorkPresetIdRef.current = preset.id;
     const next = saveDividedAyahPreset(preset);
     setSavedPresets(next);
     onDividedPresetsChange?.(next, preset.id);
     setPresetName('');
     setPlayStatus('Saved & synced to Mushaf Reciter bar ✓');
+    setPresetSavedFlash(true);
+    scheduleTimer(() => setPresetSavedFlash(false), 1600);
     if (firebaseUser) {
       syncDivisionPresetToCloud(firebaseUser, preset).catch(() => {});
     }
@@ -1577,22 +1774,26 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     if (parts.length === 0) return;
     stopPlayback();
     let promotedId: string | undefined;
-    if (reciterId === '__session_upload__' && sessionUploadFileRef.current) {
+    if (reciterId === '__session_upload__' || sessionUploadFileRef.current || promotingPromiseRef.current) {
       promotedId = (await promoteSessionUploadToLibrary()) || undefined;
     }
     const cleanSourceKey = (
       (promotedId ? `custom:${promotedId}` : reciterId) || 'audio'
     ).replace(/[^a-zA-Z0-9_-]/g, '_');
-    const autoId = `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
-    const preset = buildCurrentPresetPayload(autoId, promotedId);
+    const targetId =
+      activeWorkPresetIdRef.current ||
+      `work-${cleanSourceKey}-${scopeType}-${surah || pageStart || 0}-${ayah || 0}`;
+    activeWorkPresetIdRef.current = targetId;
+    const preset = buildCurrentPresetPayload(targetId, promotedId);
     const next = saveDividedAyahPreset(preset);
     setSavedPresets(next);
     onDividedPresetsChange?.(next, preset.id);
-    onUsePresetInMushaf?.(preset);
+    onUsePresetInMushaf?.(preset, true);
   };
 
   const handleLoadPreset = (preset: DividedAyahPreset) => {
     stopPlayback();
+    activeWorkPresetIdRef.current = preset.id;
     setScopeType(preset.scopeType || (preset.scope === 'surah' ? 'surah' : 'ayah'));
     setSurah(preset.surah);
     setAyah(preset.ayah);
@@ -1792,6 +1993,10 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     }
     setVoiceLabel('');
     setVoiceStatusMsg(`Saved for ${effectiveSurah}:${effectiveAyah}${extraCloudNote}!`);
+    setVoiceSavedId(created.id);
+    scheduleTimer(() => {
+      setVoiceSavedId((cur) => (cur === created.id ? null : cur));
+    }, 1800);
   };
 
   const handlePlayVoiceMapping = async (m: CustomVoiceMapping) => {
@@ -1827,13 +2032,26 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
     (scopeType === 'ayah-range' && surah !== null) ||
     (scopeType === 'ayah' && surah !== null && ayah !== null);
 
+  const selectedSourceLabel = useMemo(() => {
+    if (uploadedAudioName) return uploadedAudioName;
+    if (!reciterId) return 'No audio selected';
+    if (reciterId.startsWith('custom:')) {
+      const cid = reciterId.slice('custom:'.length);
+      return customAudioSources.find((s) => s.id === cid)?.label || 'Uploaded Audio';
+    }
+    const r = reciters.find((item) => item.id === reciterId);
+    return r ? r.arabicName || r.name : 'Reciter';
+  }, [uploadedAudioName, reciterId, customAudioSources, reciters]);
+
+  const showCollapsedSetupBar = !isSetupOpen && readyToWork && Boolean(sourceAudioUrl || reciterId);
+
   return (
     <div
       className={`${
         isMaximized
-          ? 'fixed inset-2 sm:inset-4 z-[80] overflow-y-auto'
-          : 'w-full relative z-10'
-      } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-2xl p-3 sm:p-4 space-y-3.5 pb-16`}
+          ? 'fixed inset-1.5 sm:inset-3 z-[80]'
+          : 'w-full flex-1 min-h-0 h-full relative z-10'
+      } rounded-2xl border-2 border-[#B6CDA2] bg-[#FCF9F0] text-stone-900 shadow-2xl p-2 sm:p-3 flex flex-col gap-2 overflow-hidden`}
     >
       {/* Hidden upload input */}
       <input
@@ -2167,306 +2385,424 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
         </div>
       )}
 
-      {/* Top Studio Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#B6CDA2]/60">
-        <div className="flex items-center gap-2">
-          <Scissors className="w-5 h-5 text-emerald-800 shrink-0" />
-          <h2 className="text-base sm:text-lg font-bold text-stone-900">
-            تقسيم الصوت وتسجيل صوتي · Audio Division
+      {/* Top Studio Header (Compact Single-Row) */}
+      <div className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-[#B6CDA2]/60">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          {onBackToMushaf && !isMaximized && (
+            <button
+              type="button"
+              onClick={onBackToMushaf}
+              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#B6CDA2] bg-white text-xs font-bold text-stone-900 hover:bg-[#B6CDA2]/25 active:scale-95 transition-all shrink-0 whitespace-nowrap"
+              title="العودة للمصحف"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline sm:inline">المصحف</span>
+            </button>
+          )}
+          <Scissors className="w-4 h-4 text-emerald-800 shrink-0" />
+          <h2 className="text-sm sm:text-base font-bold text-stone-900 truncate">
+            تقسيم الصوت · Audio Division
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsMaximized((m) => !m)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border border-[#B6CDA2] bg-white text-xs font-bold text-stone-800 hover:bg-[#B6CDA2]/25"
-        >
-          {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          <span>{isMaximized ? 'Restore' : 'Maximize'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {readyToWork && Boolean(sourceAudioUrl || reciterId) && (
+            <button
+              type="button"
+              onClick={() => setIsSetupOpen((v) => !v)}
+              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-[#B6CDA2] bg-[#EEF4DF] text-[11px] font-bold text-emerald-950 hover:bg-[#B6CDA2]/60 active:scale-95 transition-all whitespace-nowrap"
+            >
+              {isSetupOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              <span>{isSetupOpen ? 'Hide Setup' : 'Setup'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsMaximized((m) => !m)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[34px] rounded-xl border border-[#B6CDA2] bg-white text-[11px] font-bold text-stone-800 hover:bg-[#B6CDA2]/25 active:scale-95 transition-all whitespace-nowrap"
+          >
+            {isMaximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{isMaximized ? 'Restore' : 'Maximize'}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Explicit Setup Bar (Zero Defaults — Ask Surah / Scope / Reciter or Upload) */}
-      <div className="rounded-xl border border-[#B6CDA2] bg-white p-3 space-y-3 text-xs">
-        {/* Scope Tabs + Division Method */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-stone-700 mr-1">Scope:</span>
-            {(
-              [
-                { id: 'surah', label: 'Surah' },
-                { id: 'ayah-range', label: 'Ayah Range' },
-                { id: 'page', label: 'Page(s)' },
-                { id: 'ayah', label: 'Single Ayah' },
-              ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => {
-                  stopPlayback();
-                  setScopeType(s.id);
-                  setParts([]);
-                  setDivisionMethod(s.id === 'ayah' ? 'word-split' : divisionMethod === 'word-split' ? 'custom-parts' : divisionMethod);
-                }}
-                className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
-                  scopeType === s.id
-                    ? 'bg-emerald-800 border-emerald-900 text-white'
-                    : 'bg-[#FCF9F0] border-[#B6CDA2] text-stone-800 hover:bg-[#B6CDA2]/25'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
+      {/* Setup Summary Strip (Collapsed) OR Full Setup Bar (Bounded Scroll) */}
+      {showCollapsedSetupBar ? (
+        <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+          <div className="min-w-0 flex items-center gap-1.5 text-stone-700 truncate">
+            <span className="font-bold text-emerald-950 truncate">{activeScopeLabel}</span>
+            <span aria-hidden="true" className="text-stone-400">·</span>
+            <span className="truncate">{selectedSourceLabel}</span>
+            {audioDuration > 0 && (
+              <>
+                <span aria-hidden="true" className="text-stone-400 hidden sm:inline">·</span>
+                <span className="font-mono-tabular text-[11px] text-stone-500 shrink-0 hidden sm:inline">
+                  {formatSec(audioDuration)}
+                </span>
+              </>
+            )}
           </div>
-
-          {scopeType !== 'ayah' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-bold text-stone-700 mr-1">Method:</span>
-              <button
-                type="button"
-                onClick={() => {
-                  stopPlayback();
-                  setParts([]);
-                  setDivisionMethod('custom-parts');
-                }}
-                className={`inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                  divisionMethod === 'custom-parts'
-                    ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
-                    : 'bg-white border-[#B6CDA2] text-stone-700'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Custom Parts (Hifz)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  stopPlayback();
-                  setParts([]);
-                  setMarkingAyahIdx(0);
-                  setDivisionMethod('ayah-by-ayah');
-                }}
-                className={`inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
-                  divisionMethod === 'ayah-by-ayah'
-                    ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
-                    : 'bg-white border-[#B6CDA2] text-stone-700'
-                }`}
-              >
-                <ListChecks className="w-3.5 h-3.5" />
-                <span>Divide Ayah by Ayah</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Selectors Row: Surah / Ayah or Range or Pages + Reciter / Upload */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
-          {scopeType !== 'page' ? (
-            <div>
-              <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                Surah · السورة
-              </label>
-              <select
-                value={surah ?? ''}
-                onChange={(e) => {
-                  stopPlayback();
-                  const val = e.target.value ? Number(e.target.value) : null;
-                  setSurah(val);
-                  setAyah(null);
-                  setParts([]);
-                  if (val) {
-                    const ch = chapters.find((c) => c.id === val);
-                    setRangeFromAyah(1);
-                    setRangeToAyah(ch?.verses_count || 7);
-                  }
-                }}
-                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold"
-              >
-                <option value="">— Select Surah —</option>
-                {chapters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.id}. {c.name_simple} ({c.name_arabic})
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                  From Page
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={604}
-                  placeholder="1–604"
-                  value={pageStart ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value ? Math.max(1, Math.min(604, Number(e.target.value))) : null;
-                    setPageStart(v);
-                    if (v && (!pageEnd || pageEnd < v)) setPageEnd(v);
-                    setParts([]);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                  To Page
-                </label>
-                <input
-                  type="number"
-                  min={pageStart || 1}
-                  max={604}
-                  placeholder="1–604"
-                  value={pageEnd ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value
-                      ? Math.max(pageStart || 1, Math.min(604, Number(e.target.value)))
-                      : null;
-                    setPageEnd(v);
-                    setParts([]);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular font-semibold"
-                />
-              </div>
-            </div>
-          )}
-
-          {scopeType === 'ayah' && (
-            <div>
-              <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                Ayah {surah ? `(1–${maxAyahs})` : ''} · الآية
-              </label>
-              <select
-                value={ayah ?? ''}
-                disabled={!surah}
-                onChange={(e) => {
-                  stopPlayback();
-                  const v = e.target.value ? Number(e.target.value) : null;
-                  setAyah(v);
-                  setParts([]);
-                }}
-                className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold disabled:opacity-50"
-              >
-                <option value="">{surah ? '— Select Ayah —' : 'Choose Surah first'}</option>
-                {surah &&
-                  Array.from({ length: maxAyahs }, (_, i) => i + 1).map((aNum) => (
-                    <option key={aNum} value={aNum}>
-                      Ayah {surah}:{aNum}
-                    </option>
-                  ))}
-              </select>
-            </div>
-          )}
-
-          {scopeType === 'ayah-range' && (
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                  From Ayah
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={maxAyahs}
-                  disabled={!surah}
-                  value={rangeFromAyah}
-                  onChange={(e) => {
-                    const v = Math.max(1, Math.min(maxAyahs, Number(e.target.value) || 1));
-                    setRangeFromAyah(v);
-                    if (rangeToAyah < v) setRangeToAyah(v);
-                    setParts([]);
-                  }}
-                  className="w-full min-h-[40px] px-2 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular disabled:opacity-50"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-stone-600 mb-1">
-                  To Ayah
-                </label>
-                <input
-                  type="number"
-                  min={rangeFromAyah}
-                  max={maxAyahs}
-                  disabled={!surah}
-                  value={rangeToAyah}
-                  onChange={(e) => {
-                    const v = Math.max(rangeFromAyah, Math.min(maxAyahs, Number(e.target.value) || rangeFromAyah));
-                    setRangeToAyah(v);
-                    setParts([]);
-                  }}
-                  className="w-full min-h-[40px] px-2 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular disabled:opacity-50"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Reciter OR Custom Audio Dropdown (Zero Alafasy Default!) */}
-          <div className={scopeType === 'surah' ? 'sm:col-span-2 lg:col-span-2' : ''}>
-            <label className="block text-[11px] font-bold text-stone-600 mb-1">
-              Reciter or Uploaded Audio · القارئ أو ملفك الصوتي
-            </label>
-            <select
-              value={reciterId}
-              onChange={(e) => {
-                stopPlayback();
-                setUploadedAudioName(null);
-                setReciterId(e.target.value);
-              }}
-              className="w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold"
-            >
-              <option value="">— Select Reciter —</option>
-              {reciterId === '__session_upload__' && (
-                <option value="__session_upload__">
-                  📁 Uploaded File: {uploadedAudioName || 'Custom Audio'}
-                </option>
-              )}
-              {customAudioSources.length > 0 && (
-                <optgroup label="📁 My Uploaded Recitations">
-                  {customAudioSources.map((src) => (
-                    <option key={src.id} value={`custom:${src.id}`}>
-                      📁 {src.label}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Reciters · القراء">
-                {reciters.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.arabicName || r.name}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => uploadAudioInputRef.current?.click()}
-              className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] font-bold text-stone-900 hover:bg-[#B6CDA2]/50"
+              className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] text-[11px] font-bold text-stone-900 hover:bg-[#B6CDA2]/60 active:scale-95 transition-all whitespace-nowrap"
             >
-              <Upload className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {uploadedAudioName ? `Uploaded: ${uploadedAudioName}` : 'Upload My Audio'}
-              </span>
+              <Upload className="w-3 h-3" />
+              <span className="hidden sm:inline">Upload</span>
             </button>
-            <span className="font-mono-tabular text-[11px] px-2.5 min-h-[40px] inline-flex items-center rounded-lg bg-[#FCF9F0] border border-[#B6CDA2] shrink-0">
-              {audioDuration > 0 ? formatSec(audioDuration) : '—'}
-            </span>
+            <button
+              type="button"
+              onClick={() => setIsSetupOpen(true)}
+              className="min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-[11px] font-bold text-stone-800 hover:bg-[#B6CDA2]/25 active:scale-95 transition-all whitespace-nowrap"
+            >
+              <span>Change</span>
+              <ChevronDown className="w-3 h-3" />
+            </button>
           </div>
         </div>
+      ) : (
+        <div className="shrink-0 max-h-[42dvh] overflow-y-auto custom-scrollbar rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 space-y-2.5 text-xs">
+          {/* Scope Tabs + Division Method */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-stone-700 mr-1">Scope:</span>
+              {(
+                [
+                  { id: 'surah', label: 'Surah' },
+                  { id: 'ayah-range', label: 'Ayah Range' },
+                  { id: 'page', label: 'Page(s)' },
+                  { id: 'ayah', label: 'Single Ayah' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    stopPlayback();
+                    setScopeType(s.id);
+                    setParts([]);
+                    setDivisionMethod(
+                      s.id === 'ayah'
+                        ? 'word-split'
+                        : divisionMethod === 'word-split'
+                        ? 'custom-parts'
+                        : divisionMethod
+                    );
+                  }}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
+                    scopeType === s.id
+                      ? 'bg-emerald-800 border-emerald-900 text-white'
+                      : 'bg-[#FCF9F0] border-[#B6CDA2] text-stone-800 hover:bg-[#B6CDA2]/25'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+
+            {scopeType !== 'ayah' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-stone-700 mr-1">Method:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPlayback();
+                    setParts([]);
+                    setDivisionMethod('custom-parts');
+                  }}
+                  className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
+                    divisionMethod === 'custom-parts'
+                      ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                      : 'bg-white border-[#B6CDA2] text-stone-700'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Custom Parts (Hifz)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopPlayback();
+                    setParts([]);
+                    setMarkingAyahIdx(0);
+                    setDivisionMethod('ayah-by-ayah');
+                  }}
+                  className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
+                    divisionMethod === 'ayah-by-ayah'
+                      ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
+                      : 'bg-white border-[#B6CDA2] text-stone-700'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  <span>Divide Ayah by Ayah</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Selectors Row: Surah / Ayah or Range or Pages + Reciter / Upload */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
+            {scopeType !== 'page' ? (
+              <div>
+                <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                  Surah · السورة
+                </label>
+                <select
+                  value={surah ?? ''}
+                  onChange={(e) => {
+                    stopPlayback();
+                    const val = e.target.value ? Number(e.target.value) : null;
+                    setSurah(val);
+                    setAyah(null);
+                    setParts([]);
+                    if (val) {
+                      const ch = chapters.find((c) => c.id === val);
+                      setRangeFromAyah(1);
+                      setRangeToAyah(ch?.verses_count || 7);
+                    }
+                  }}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold"
+                >
+                  <option value="">— Select Surah —</option>
+                  {chapters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.id}. {c.name_simple} ({c.name_arabic})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                    From Page
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={604}
+                    placeholder="1–604"
+                    value={pageStart ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value
+                        ? Math.max(1, Math.min(604, Number(e.target.value)))
+                        : null;
+                      setPageStart(v);
+                      if (v && (!pageEnd || pageEnd < v)) setPageEnd(v);
+                      setParts([]);
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                    To Page
+                  </label>
+                  <input
+                    type="number"
+                    min={pageStart || 1}
+                    max={604}
+                    placeholder="1–604"
+                    value={pageEnd ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value
+                        ? Math.max(pageStart || 1, Math.min(604, Number(e.target.value)))
+                        : null;
+                      setPageEnd(v);
+                      setParts([]);
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular font-semibold"
+                  />
+                </div>
+              </div>
+            )}
+
+            {scopeType === 'ayah' && (
+              <div>
+                <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                  Ayah {surah ? `(1–${maxAyahs})` : ''} · الآية
+                </label>
+                <select
+                  value={ayah ?? ''}
+                  disabled={!surah}
+                  onChange={(e) => {
+                    stopPlayback();
+                    const v = e.target.value ? Number(e.target.value) : null;
+                    setAyah(v);
+                    setParts([]);
+                  }}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold disabled:opacity-50"
+                >
+                  <option value="">{surah ? '— Select Ayah —' : 'Choose Surah first'}</option>
+                  {surah &&
+                    Array.from({ length: maxAyahs }, (_, i) => i + 1).map((aNum) => (
+                      <option key={aNum} value={aNum}>
+                        Ayah {surah}:{aNum}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            {scopeType === 'ayah-range' && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                    From Ayah
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxAyahs}
+                    disabled={!surah}
+                    value={rangeFromAyah}
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(maxAyahs, Number(e.target.value) || 1));
+                      setRangeFromAyah(v);
+                      if (rangeToAyah < v) setRangeToAyah(v);
+                      setParts([]);
+                    }}
+                    className="w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                    To Ayah
+                  </label>
+                  <input
+                    type="number"
+                    min={rangeFromAyah}
+                    max={maxAyahs}
+                    disabled={!surah}
+                    value={rangeToAyah}
+                    onChange={(e) => {
+                      const v = Math.max(
+                        rangeFromAyah,
+                        Math.min(maxAyahs, Number(e.target.value) || rangeFromAyah)
+                      );
+                      setRangeToAyah(v);
+                      setParts([]);
+                    }}
+                    className="w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-mono-tabular disabled:opacity-50"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Reciter OR Custom Audio Dropdown (Zero Alafasy Default!) */}
+            <div className={scopeType === 'surah' ? 'sm:col-span-2 lg:col-span-2' : ''}>
+              <label className="block text-[11px] font-bold text-stone-600 mb-1">
+                Reciter or Uploaded Audio · القارئ أو ملفك الصوتي
+              </label>
+              <select
+                value={reciterId}
+                onChange={(e) => {
+                  stopPlayback();
+                  setUploadedAudioName(null);
+                  const val = e.target.value;
+                  setReciterId(val);
+                  if (val && readyToWork) {
+                    setIsSetupOpen(false);
+                  }
+                }}
+                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-semibold"
+              >
+                <option value="">— Select Reciter —</option>
+                {reciterId === '__session_upload__' && (
+                  <option value="__session_upload__">
+                    📁 Uploaded File: {uploadedAudioName || 'Custom Audio'}
+                  </option>
+                )}
+                {customAudioSources.length > 0 && (
+                  <optgroup label="📁 My Uploaded Recitations">
+                    {customAudioSources.map((src) => (
+                      <option key={src.id} value={`custom:${src.id}`}>
+                        📁 {src.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Reciters · القراء">
+                  {reciters.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.arabicName || r.name}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => uploadAudioInputRef.current?.click()}
+                className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#EEF4DF] font-bold text-stone-900 hover:bg-[#B6CDA2]/50 active:scale-95 transition-all"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {uploadedAudioName ? `Uploaded: ${uploadedAudioName}` : 'Upload My Audio'}
+                </span>
+              </button>
+              <span className="font-mono-tabular text-[11px] px-2.5 min-h-[38px] inline-flex items-center rounded-lg bg-[#FCF9F0] border border-[#B6CDA2] shrink-0">
+                {audioDuration > 0 ? formatSec(audioDuration) : '—'}
+              </span>
+              {readyToWork && Boolean(sourceAudioUrl || reciterId) && (
+                <button
+                  type="button"
+                  onClick={() => setIsSetupOpen(false)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-800 text-white font-bold text-[11px] hover:bg-emerald-900 active:scale-95 transition-all shrink-0"
+                >
+                  Done
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phone & Tablet Pane Switcher (Eliminates vertical container-to-container page scrolling!) */}
+      <div className="lg:hidden shrink-0 grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#EEF4DF] border border-[#B6CDA2]">
+        <button
+          type="button"
+          onClick={() => setMobileStudioTab('divide')}
+          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
+            mobileStudioTab === 'divide'
+              ? 'bg-emerald-800 text-white shadow-xs'
+              : 'text-stone-700 hover:bg-white/60'
+          }`}
+        >
+          <Scissors className="w-3.5 h-3.5 shrink-0" />
+          <span>Cut &amp; Parts ({parts.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileStudioTab('voice')}
+          className={`min-h-[36px] px-2 py-1 rounded-lg text-xs font-bold whitespace-nowrap active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 ${
+            mobileStudioTab === 'voice'
+              ? 'bg-emerald-800 text-white shadow-xs'
+              : 'text-stone-700 hover:bg-white/60'
+          }`}
+        >
+          <Mic className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            My Voice ({voiceMappings.length})
+            {savedPresets.length > 0 ? ` · ${savedPresets.length}` : ''}
+          </span>
+        </button>
       </div>
 
-      {/* Main 2-Column Responsive Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)] gap-3.5 items-start">
-        {/* LEFT COLUMN: Audio Scrubber + Quran Scope Text / Ayah-by-Ayah Chopper / Word Splitter + Divided Parts */}
-        <div className="space-y-3 min-w-0">
+      {/* Main Viewport-Fitted 2-Column Workspace (Internal Scrolling Only!) */}
+      <div className="flex-1 min-h-0 overflow-hidden grid grid-cols-1 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.9fr)] gap-2.5">
+        {/* LEFT COLUMN: Audio Scrubber + Quran Scope Text / Ayah Chopper + Scrollable Divided Parts */}
+        <div
+          className={`${
+            mobileStudioTab === 'divide' ? 'flex' : 'hidden'
+          } lg:flex flex-col min-h-0 h-full overflow-hidden gap-2`}
+        >
           {!readyToWork || (!sourceAudioUrl && !reciterId) ? (
-            <div className="rounded-xl border border-dashed border-[#B6CDA2] bg-white p-6 text-center space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center rounded-xl border border-dashed border-[#B6CDA2] bg-white p-5 text-center space-y-3">
               <div className="text-sm font-bold text-stone-900">
                 Choose a Surah, Ayah Range, Page, or Upload Your Own Audio
               </div>
@@ -2476,7 +2812,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               <button
                 type="button"
                 onClick={() => uploadAudioInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900 active:scale-95 transition-all"
               >
                 <Upload className="w-4 h-4" />
                 <span>Upload Audio &amp; Choose Scope</span>
@@ -2484,47 +2820,105 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
             </div>
           ) : (
             <>
-              {/* Live Transport + Scrubber Card */}
-              <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-emerald-950 truncate">
-                      {activeScopeLabel}
-                      {uploadedAudioName ? ` · ${uploadedAudioName}` : ''}
+              {/* Live Transport + Scrubber + Bounded Verse/Word Card */}
+              <div className="shrink-0 rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-emerald-950 truncate max-w-[200px] sm:max-w-xs">
+                        {activeScopeLabel}
+                        {uploadedAudioName ? ` · ${uploadedAudioName}` : ''}
+                      </div>
+                      <div className="text-[10.5px] text-stone-500 hidden sm:block truncate">
+                        {scopeType === 'ayah'
+                          ? hasExactWordTimings
+                            ? 'Exact word timings loaded · Tap scissors or Cut Here'
+                            : 'Play & tap Cut Here to mark exact stops'
+                          : divisionMethod === 'ayah-by-ayah'
+                          ? 'Ayah-by-Ayah Chopper: tap Mark End of Ayah as each verse finishes'
+                          : 'Play and tap Cut Here wherever you want to split your parts'}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-stone-500">
-                      {scopeType === 'ayah'
-                        ? hasExactWordTimings
-                          ? 'Exact word timings loaded · Tap scissors or Cut Here'
-                          : 'Play & tap Cut Here to mark exact stops'
-                        : divisionMethod === 'ayah-by-ayah'
-                        ? 'Ayah-by-Ayah Chopper: tap Mark End of Ayah as each verse finishes'
-                        : 'Play and tap Cut Here wherever you want to split your parts'}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowScopeText((v) => !v)}
+                      className="px-2 py-1 rounded-lg border border-[#B6CDA2]/70 bg-[#FCF9F0] text-[10.5px] font-bold text-emerald-900 hover:bg-[#EEF4DF] active:scale-95 transition-all whitespace-nowrap shrink-0"
+                    >
+                      {showScopeText ? 'Hide Text ▴' : 'Show Text ▾'}
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={isPlayingSeq ? stopPlayback : handlePlayFullTrackWithCursor}
+                      onClick={() => {
+                        if (isPlayingSeq && activePlaybackTarget === 'track') {
+                          pausePlayback();
+                        } else if (isPausedSeq && activePlaybackTarget === 'track') {
+                          resumePlayback();
+                        } else {
+                          handlePlayFullTrackWithCursor();
+                        }
+                      }}
                       disabled={!sourceAudioUrl}
-                      className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white disabled:opacity-40 ${
-                        isPlayingSeq ? 'bg-red-700 hover:bg-red-800' : 'bg-emerald-800 hover:bg-emerald-900'
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white disabled:opacity-40 active:scale-95 transition-all ${
+                        isPlayingSeq && activePlaybackTarget === 'track'
+                          ? 'bg-amber-700 hover:bg-amber-800'
+                          : 'bg-emerald-800 hover:bg-emerald-900'
                       }`}
                     >
-                      {isPlayingSeq ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      <span>{isPlayingSeq ? `Stop (${formatSec(currentPlaySec)})` : 'Play Track'}</span>
+                      {isPlayingSeq && activePlaybackTarget === 'track' ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isPlayingSeq && activePlaybackTarget === 'track'
+                          ? `Pause (${formatSec(currentPlaySec)})`
+                          : isPausedSeq && activePlaybackTarget === 'track'
+                          ? `Resume (${formatSec(currentPlaySec)})`
+                          : 'Play Track'}
+                      </span>
                     </button>
+
+                    {(isPlayingSeq || isPausedSeq) && activePlaybackTarget === 'track' && (
+                      <button
+                        type="button"
+                        onClick={() => stopPlayback(true)}
+                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-red-300 bg-white text-red-700 text-xs font-bold hover:bg-red-50 active:scale-95 transition-all"
+                        title="Stop and reset to start"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        <span>Stop</span>
+                      </button>
+                    )}
 
                     {(scopeType === 'ayah' || divisionMethod !== 'ayah-by-ayah') && (
                       <button
                         type="button"
                         onClick={handleLiveCutAtPlayhead}
                         disabled={!sourceAudioUrl}
-                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-800 bg-[#EEF4DF] text-emerald-950 text-xs font-bold hover:bg-[#B6CDA2] disabled:opacity-40"
+                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold disabled:opacity-40 active:scale-95 transition-all duration-150 ${
+                          cutFlash
+                            ? cutFlash.tone === 'warn'
+                              ? 'bg-amber-600 border-amber-700 text-white ring-4 ring-amber-400/50 scale-[1.03]'
+                              : 'bg-emerald-600 border-emerald-700 text-white ring-4 ring-emerald-400/60 scale-[1.03]'
+                            : 'border-emerald-800 bg-[#EEF4DF] text-emerald-950 hover:bg-[#B6CDA2]'
+                        }`}
                       >
-                        <Scissors className="w-3.5 h-3.5" />
-                        <span>Cut Here ({formatSec(currentPlaySec)})</span>
+                        {cutFlash ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <Scissors className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="whitespace-nowrap">
+                          {cutFlash ? cutFlash.label : `Cut Here (${formatSec(currentPlaySec)})`}
+                        </span>
+                        {!cutFlash && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-800 text-white text-[10px] font-mono-tabular">
+                            {parts.length}
+                          </span>
+                        )}
                       </button>
                     )}
                   </div>
@@ -2533,7 +2927,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 {/* Live Seek Scrubber */}
                 {audioDuration > 0 && (
                   <div className="flex items-center gap-2 text-[11px] font-mono-tabular">
-                    <span className="text-emerald-900 font-bold w-12 text-right">
+                    <span className="text-emerald-900 font-bold w-11 text-right">
                       {formatSec(currentPlaySec)}
                     </span>
                     <input
@@ -2545,28 +2939,27 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                       onChange={(e) => handleScrubPlayhead(Number(e.target.value))}
                       className="flex-1 accent-emerald-800"
                     />
-                    <span className="text-stone-500 w-12">{formatSec(audioDuration)}</span>
+                    <span className="text-stone-500 w-11">{formatSec(audioDuration)}</span>
                   </div>
                 )}
 
                 {/* VIEW A: Whole Surah / Ayah Range / Page -> AYAH-BY-AYAH CHOPPER */}
-                {scopeType !== 'ayah' && divisionMethod === 'ayah-by-ayah' && (
-                  <div className="space-y-2.5 pt-1">
+                {showScopeText && scopeType !== 'ayah' && divisionMethod === 'ayah-by-ayah' && (
+                  <div className="space-y-2 pt-0.5">
                     {loadingScopeVerses ? (
-                      <div className="py-5 flex items-center justify-center gap-2 text-xs text-stone-500">
+                      <div className="py-3 flex items-center justify-center gap-2 text-xs text-stone-500">
                         <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
                         <span>Loading Ayahs…</span>
                       </div>
                     ) : scopeVerses.length === 0 ? (
-                      <div className="text-xs text-stone-500 py-3">Select Surah or Page(s) above.</div>
+                      <div className="text-xs text-stone-500 py-2">Select Surah or Page(s) in Setup.</div>
                     ) : (
                       <>
-                        {/* Highlighted Current Ayah Being Marked */}
                         {scopeVerses[markingAyahIdx] && (
-                          <div className="p-3 rounded-xl border-2 border-emerald-700 bg-[#EEF4DF] space-y-2">
+                          <div className="p-2.5 rounded-xl border-2 border-emerald-700 bg-[#EEF4DF] space-y-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                               <span className="font-bold text-emerald-950">
-                                Marking Ayah {markingAyahIdx + 1} of {scopeVerses.length} (
+                                Ayah {markingAyahIdx + 1}/{scopeVerses.length} (
                                 {scopeVerses[markingAyahIdx].verse_key})
                               </span>
                               <div className="flex items-center gap-1">
@@ -2574,9 +2967,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                   type="button"
                                   onClick={() => setMarkingAyahIdx((i) => Math.max(0, i - 1))}
                                   disabled={markingAyahIdx <= 0}
-                                  className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[11px] font-bold disabled:opacity-40"
+                                  className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[11px] font-bold active:scale-95 transition-all disabled:opacity-40"
                                 >
-                                  ‹ Prev Ayah
+                                  ‹ Prev
                                 </button>
                                 <button
                                   type="button"
@@ -2584,14 +2977,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                     setMarkingAyahIdx((i) => Math.min(scopeVerses.length - 1, i + 1))
                                   }
                                   disabled={markingAyahIdx >= scopeVerses.length - 1}
-                                  className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[11px] font-bold disabled:opacity-40"
+                                  className="px-2 py-1 rounded-lg border border-[#B6CDA2] bg-white text-[11px] font-bold active:scale-95 transition-all disabled:opacity-40"
                                 >
-                                  Next Ayah ›
+                                  Next ›
                                 </button>
                               </div>
                             </div>
 
-                            <div dir="rtl" className="font-quran text-2xl sm:text-3xl text-stone-900 leading-loose">
+                            <div
+                              dir="rtl"
+                              className="font-quran text-xl sm:text-2xl text-stone-900 leading-relaxed max-h-[68px] overflow-y-auto custom-scrollbar"
+                            >
                               {scopeVerses[markingAyahIdx].words
                                 .filter((w) => w.char_type_name !== 'end')
                                 .map((w) => w.text_uthmani)
@@ -2604,19 +3000,29 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                             <button
                               type="button"
                               onClick={handleLiveCutAtPlayhead}
-                              className="w-full min-h-[44px] py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900 flex items-center justify-center gap-2"
+                              className={`w-full min-h-[40px] py-1.5 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition-all duration-150 ${
+                                cutFlash
+                                  ? cutFlash.tone === 'warn'
+                                    ? 'bg-amber-600 ring-4 ring-amber-400/50 scale-[1.01]'
+                                    : 'bg-emerald-600 ring-4 ring-emerald-400/60 scale-[1.01]'
+                                  : 'bg-emerald-800 hover:bg-emerald-900'
+                              }`}
                             >
-                              <Scissors className="w-4 h-4" />
+                              {cutFlash ? (
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <Scissors className="w-4 h-4 shrink-0" />
+                              )}
                               <span>
-                                Mark End of Ayah {scopeVerses[markingAyahIdx].verse_key} at{' '}
-                                {formatSec(currentPlaySec)} &amp; Advance
+                                {cutFlash
+                                  ? cutFlash.label
+                                  : `Mark End of Ayah ${scopeVerses[markingAyahIdx].verse_key} at ${formatSec(currentPlaySec)} & Next`}
                               </span>
                             </button>
                           </div>
                         )}
 
-                        {/* Interactive Verse List showing stamped timestamps */}
-                        <div className="max-h-[260px] overflow-y-auto custom-scrollbar divide-y divide-stone-200 border border-[#B6CDA2]/60 rounded-xl bg-[#FCF9F0]">
+                        <div className="max-h-[92px] sm:max-h-[120px] overflow-y-auto custom-scrollbar divide-y divide-stone-200 border border-[#B6CDA2]/60 rounded-xl bg-[#FCF9F0]">
                           {scopeVerses.map((v, vIdx) => {
                             const vSurah = Number(v.verse_key.split(':')[0]);
                             const stamped = parts.find(
@@ -2629,17 +3035,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                               <div
                                 key={v.verse_key}
                                 onClick={() => setMarkingAyahIdx(vIdx)}
-                                className={`p-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer ${
+                                className={`px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer ${
                                   isCurrent ? 'bg-[#B6CDA2]/40' : 'hover:bg-white'
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  <span className="font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#B6CDA2] shrink-0">
+                                  <span className="font-mono-tabular text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#B6CDA2] shrink-0">
                                     {v.verse_key}
                                   </span>
                                   <span
                                     dir="rtl"
-                                    className="font-quran text-lg text-stone-900 truncate"
+                                    className="font-quran text-base text-stone-900 truncate"
                                   >
                                     {v.words
                                       .filter((w) => w.char_type_name !== 'end')
@@ -2648,7 +3054,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                   </span>
                                 </div>
 
-                                <div className="text-[11px] font-mono-tabular shrink-0">
+                                <div className="text-[10.5px] font-mono-tabular shrink-0">
                                   {stamped ? (
                                     <span className="px-2 py-0.5 rounded bg-emerald-800 text-white font-bold">
                                       {stamped.startSec}s → {stamped.endSec}s
@@ -2666,18 +3072,18 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                   </div>
                 )}
 
-                {/* VIEW B: Whole Surah / Ayah Range / Page -> CUSTOM MEMORIZATION PARTS (Full Text Displayed!) */}
-                {scopeType !== 'ayah' && divisionMethod === 'custom-parts' && (
-                  <div className="space-y-2 pt-1">
+                {/* VIEW B: Whole Surah / Ayah Range / Page -> CUSTOM MEMORIZATION PARTS */}
+                {showScopeText && scopeType !== 'ayah' && divisionMethod === 'custom-parts' && (
+                  <div className="pt-0.5">
                     {loadingScopeVerses ? (
-                      <div className="py-5 flex items-center justify-center gap-2 text-xs text-stone-500">
+                      <div className="py-3 flex items-center justify-center gap-2 text-xs text-stone-500">
                         <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
                         <span>Loading Arabic verses for this section…</span>
                       </div>
                     ) : scopeVerses.length > 0 ? (
                       <div
                         dir="rtl"
-                        className="p-3 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 max-h-[260px] overflow-y-auto custom-scrollbar leading-[2.2] font-quran text-xl sm:text-2xl text-stone-900"
+                        className="p-2.5 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 max-h-[96px] sm:max-h-[140px] overflow-y-auto custom-scrollbar leading-[2.0] font-quran text-lg sm:text-xl text-stone-900"
                       >
                         {scopeVerses.map((v, vIdx) => (
                           <React.Fragment key={v.verse_key}>
@@ -2691,7 +3097,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                 .filter((w) => w.char_type_name !== 'end')
                                 .map((w) => w.text_uthmani)
                                 .join(' ')}{' '}
-                              <span className="text-[#8E651C] text-lg">۝{v.verse_number}</span>
+                              <span className="text-[#8E651C] text-base">۝{v.verse_number}</span>
                             </span>{' '}
                           </React.Fragment>
                         ))}
@@ -2701,17 +3107,17 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 )}
 
                 {/* VIEW C: Single Ayah Word-Level Splitter */}
-                {scopeType === 'ayah' && (
-                  <div className="pt-1">
+                {showScopeText && scopeType === 'ayah' && (
+                  <div className="pt-0.5">
                     {loadingAyah ? (
-                      <div className="py-5 flex items-center justify-center gap-2 text-xs text-stone-500">
+                      <div className="py-3 flex items-center justify-center gap-2 text-xs text-stone-500">
                         <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
                         <span>Loading Ayah words…</span>
                       </div>
                     ) : (
                       <div
                         dir="rtl"
-                        className="p-3 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 flex flex-wrap items-center gap-y-2 gap-x-1 leading-loose"
+                        className="p-2.5 rounded-xl bg-[#FCF9F0] border border-[#B6CDA2]/60 max-h-[108px] sm:max-h-[150px] overflow-y-auto custom-scrollbar flex flex-wrap items-center gap-y-1.5 gap-x-1 leading-loose"
                       >
                         {words.map((w, idx) => {
                           const splitHere = splitPoints.includes(idx + 1);
@@ -2741,7 +3147,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                     });
                                   }
                                 }}
-                                className={`font-quran text-xl sm:text-2xl px-1.5 py-0.5 rounded-lg border transition-colors ${
+                                className={`font-quran text-lg sm:text-xl px-1.5 py-0.5 rounded-lg border active:scale-95 transition-all ${
                                   isSpokenNow
                                     ? 'bg-amber-200 border-amber-700'
                                     : 'bg-white border-[#B6CDA2]/50 text-stone-900 hover:bg-[#EEF4DF]'
@@ -2754,7 +3160,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                   type="button"
                                   onClick={() => toggleSplitAfterWord(idx)}
                                   title={splitHere ? 'Remove split' : 'Split here'}
-                                  className={`p-1 rounded-full border self-center ${
+                                  className={`p-1 rounded-full border self-center active:scale-90 transition-all ${
                                     splitHere
                                       ? 'bg-emerald-800 border-emerald-900 text-white'
                                       : 'bg-white border-[#B6CDA2]/60 text-stone-500 hover:bg-[#B6CDA2]'
@@ -2772,10 +3178,10 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 )}
               </div>
 
-              {/* Divided Parts List & Sequential Playback Controls */}
-              <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
+              {/* Divided Parts List & Sequential Playback Controls (Internal Bounded Scroll!) */}
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-xl border border-[#B6CDA2] bg-white p-2.5 sm:p-3 gap-2">
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-stone-200 text-xs">
+                  <div className="flex flex-wrap items-center gap-1">
                     <span className="font-bold text-stone-700">Order:</span>
                     {(
                       [
@@ -2788,7 +3194,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                         key={mode.id}
                         type="button"
                         onClick={() => setOrderMode(mode.id)}
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
                           orderMode === mode.id
                             ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                             : 'bg-[#FCF9F0] border-[#B6CDA2]/60 text-stone-700'
@@ -2806,7 +3212,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                         key={String(c)}
                         type="button"
                         onClick={() => setLoopCount(c)}
-                        className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
+                        className={`px-2 py-0.5 rounded border text-[11px] font-bold active:scale-95 transition-all ${
                           loopCount === c
                             ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                             : 'bg-white border-[#B6CDA2]/60 text-stone-700'
@@ -2818,80 +3224,133 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                   </div>
                 </div>
 
-                {/* Play All Parts Button */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
+                {/* Play / Pause / Resume All Parts Button + Explicit Stop */}
+                <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={isPlayingSeq ? stopPlayback : handlePlayAllParts}
+                      onClick={() => {
+                        if (isPlayingSeq && activePlaybackTarget === 'queue') {
+                          pausePlayback();
+                        } else if (isPausedSeq && activePlaybackTarget === 'queue') {
+                          resumePlayback();
+                        } else {
+                          handlePlayAllParts();
+                        }
+                      }}
                       disabled={parts.length === 0 || !sourceAudioUrl}
-                      className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white shadow-xs disabled:opacity-40 ${
-                        isPlayingSeq
-                          ? 'bg-red-700 hover:bg-red-800'
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-white shadow-xs disabled:opacity-40 active:scale-95 transition-all ${
+                        isPlayingSeq && activePlaybackTarget === 'queue'
+                          ? 'bg-amber-700 hover:bg-amber-800'
                           : 'bg-emerald-800 hover:bg-emerald-900'
                       }`}
                     >
-                      {isPlayingSeq ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      {isPlayingSeq && activePlaybackTarget === 'queue' ? (
+                        <Pause className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )}
                       <span>
-                        {isPlayingSeq ? 'Stop Playback' : `Play All ${parts.length} Part(s)`}
+                        {isPlayingSeq && activePlaybackTarget === 'queue'
+                          ? 'Pause'
+                          : isPausedSeq && activePlaybackTarget === 'queue'
+                          ? 'Resume'
+                          : `Play All ${parts.length} Part(s)`}
                       </span>
                     </button>
+
+                    {(isPlayingSeq || isPausedSeq) && activePlaybackTarget === 'queue' && (
+                      <button
+                        type="button"
+                        onClick={() => stopPlayback(true)}
+                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-red-300 bg-white text-red-700 hover:bg-red-50 active:scale-95 transition-all"
+                        title="Stop and reset queue to Part 1"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        <span>Stop</span>
+                      </button>
+                    )}
 
                     {parts.length > 0 && onUsePresetInMushaf && (
                       <button
                         type="button"
                         onClick={handleUseInMushafNow}
-                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border-2 border-emerald-800 bg-[#EEF4DF] hover:bg-[#B6CDA2] text-emerald-950"
-                        title="Save and immediately use this divided audio inside the Mushaf Reciter player"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border-2 border-emerald-800 bg-[#EEF4DF] hover:bg-[#B6CDA2] text-emerald-950 active:scale-95 transition-all"
+                        title="Save and play this divided audio inside the Mushaf Reciter player"
                       >
                         <BookOpen className="w-3.5 h-3.5" />
-                        <span>Use in Mushaf</span>
+                        <span>Play in Mushaf</span>
                       </button>
                     )}
 
-                    {(parts.length > 1 || (divisionMethod === 'ayah-by-ayah' && parts.length > 0)) && (
+                    {(parts.length > 0 || resetFlash) && (
                       <button
                         type="button"
                         onClick={() => {
-                          stopPlayback();
+                          stopPlayback(true);
                           setSplitPoints([]);
                           setManualBoundaryOverrides({});
                           setParts([]);
+                          activeWorkPresetIdRef.current = null;
                           setMarkingAyahIdx(0);
                           setFocusedPartIdx(0);
+                          setResetFlash(true);
+                          scheduleTimer(() => setResetFlash(false), 900);
                         }}
-                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-stone-300 bg-[#FCF9F0] hover:bg-stone-100 text-stone-700"
+                        className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border active:scale-95 transition-all ${
+                          resetFlash
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                            : 'border-stone-300 bg-[#FCF9F0] hover:bg-stone-100 text-stone-700'
+                        }`}
                         title="Clear all cuts and start fresh"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset Cuts</span>
+                        <span>{resetFlash ? 'Cleared' : 'Reset'}</span>
                       </button>
                     )}
                   </div>
 
                   {playStatus && (
-                    <span className="text-xs font-semibold text-emerald-900 bg-[#EEF4DF] px-2.5 py-1 rounded-lg border border-[#B6CDA2] font-mono-tabular">
+                    <span className="text-[11px] font-semibold text-emerald-900 bg-[#EEF4DF] px-2 py-1 rounded-lg border border-[#B6CDA2] font-mono-tabular truncate max-w-[260px]">
                       {playStatus} ({formatSec(currentPlaySec)})
                     </span>
                   )}
                 </div>
 
-                {parts.length === 0 ? (
-                  <div className="text-xs text-stone-500 py-3 text-center">
-                    {divisionMethod === 'ayah-by-ayah'
-                      ? 'Tap “Mark End of Ayah” while listening to create Ayah parts.'
-                      : 'Play the audio and tap “Cut Here” to split into custom parts.'}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {parts.map((part, idx) => {
+                {/* Scrollable Parts Container */}
+                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-0.5 space-y-2">
+                  {parts.length === 0 ? (
+                    <div className="h-full min-h-[90px] flex items-center justify-center text-xs text-stone-500 py-3 text-center px-3">
+                      {divisionMethod === 'ayah-by-ayah'
+                        ? 'No cuts yet — tap “Mark End of Ayah” while listening to create Ayah parts.'
+                        : scopeType === 'ayah'
+                        ? 'No cuts yet — tap scissors between words or “Cut Here” while playing.'
+                        : 'No cuts yet — play the audio and tap “Cut Here” wherever you want to split.'}
+                    </div>
+                  ) : (
+                    parts.map((part, idx) => {
                       const isFocused = focusedPartIdx === idx;
+                      const isJustCut = highlightedPartId === part.id;
+                      const isThisPartActive =
+                        (activePlaybackTarget === 'single' && activeSinglePartIdx === idx) ||
+                        (activePlaybackTarget === 'queue' && focusedPartIdx === idx);
+                      const isThisPartPlaying = isPlayingSeq && isThisPartActive;
+                      const isThisPartPaused = isPausedSeq && isThisPartActive;
                       return (
                         <div
                           key={part.id}
+                          ref={(el) => {
+                            if (el) {
+                              partCardRefs.current.set(part.id, el);
+                            } else {
+                              partCardRefs.current.delete(part.id);
+                            }
+                          }}
                           onClick={() => setFocusedPartIdx(idx)}
-                          className={`rounded-xl border p-3 space-y-2 transition-colors ${
-                            isFocused
+                          className={`rounded-xl border p-2.5 space-y-1.5 transition-all duration-200 ${
+                            isJustCut
+                              ? 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-500/70 shadow-sm'
+                              : isFocused
                               ? 'bg-[#FCF9F0] border-emerald-700 shadow-xs'
                               : 'bg-[#FCF9F0]/60 border-[#B6CDA2]/60'
                           }`}
@@ -2904,6 +3363,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                               <span className="text-[11px] text-stone-600 font-mono-tabular">
                                 {part.startSec}s – {part.endSec}s
                               </span>
+                              {isJustCut && (
+                                <span className="text-[10.5px] font-bold text-emerald-700">
+                                  ✓ Just cut
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-1.5">
@@ -2911,83 +3375,148 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handlePlaySinglePart(idx);
+                                  if (isThisPartPlaying) {
+                                    pausePlayback();
+                                  } else if (isThisPartPaused) {
+                                    resumePlayback();
+                                  } else {
+                                    handlePlaySinglePart(idx);
+                                  }
                                 }}
-                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-800 text-white text-[11px] font-bold hover:bg-emerald-900"
+                                className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[11px] font-bold active:scale-95 transition-all ${
+                                  isThisPartPlaying
+                                    ? 'bg-amber-700 hover:bg-amber-800'
+                                    : 'bg-emerald-800 hover:bg-emerald-900'
+                                }`}
                               >
-                                <Play className="w-3 h-3" />
-                                <span>Play Part</span>
+                                {isThisPartPlaying ? (
+                                  <Pause className="w-3 h-3" />
+                                ) : (
+                                  <Play className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {isThisPartPlaying
+                                    ? 'Pause'
+                                    : isThisPartPaused
+                                    ? 'Resume'
+                                    : 'Play Part'}
+                                </span>
                               </button>
-                              {parts.length > 1 && (
+                              {(isThisPartPlaying || isThisPartPaused) && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    removePart(idx);
+                                    stopPlayback(true);
                                   }}
-                                  className="p-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50"
-                                  title="Delete part"
+                                  className="p-1.5 rounded-lg border border-red-300 bg-white text-red-700 hover:bg-red-50 active:scale-95 transition-all"
+                                  title="Stop"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Square className="w-3.5 h-3.5" />
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  removePart(idx);
+                                }}
+                                className="p-1.5 rounded-lg border border-red-200 bg-white text-red-700 hover:bg-red-50 active:scale-95 transition-all"
+                                title="Delete part"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </div>
 
                           <div
-                            dir="rtl"
-                            className="font-quran text-lg sm:text-xl text-stone-900 leading-relaxed bg-white px-3 py-1.5 rounded-lg border border-[#B6CDA2]/40"
+                            dir={part.arabicSnippet.startsWith('Segment (') ? 'ltr' : 'rtl'}
+                            className={`${
+                              part.arabicSnippet.startsWith('Segment (')
+                                ? 'font-mono-tabular text-xs font-semibold text-stone-700'
+                                : 'font-quran text-lg sm:text-xl text-stone-900 leading-relaxed'
+                            } bg-white px-2.5 py-1 rounded-lg border border-[#B6CDA2]/40`}
                           >
                             {part.arabicSnippet}
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                             <div className="flex items-center gap-1.5 flex-wrap bg-white p-1.5 rounded-lg border border-[#B6CDA2]/50">
                               <Clock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
-                              <span className="font-semibold text-stone-600">Start:</span>
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                value={part.startSec}
-                                onChange={(e) =>
-                                  updatePart(idx, { startSec: Math.max(0, Number(e.target.value) || 0) })
-                                }
-                                className="w-12 px-1 py-0.5 border border-[#B6CDA2] rounded text-center font-mono-tabular"
-                              />
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  updatePart(idx, {
-                                    startSec: Number(Math.max(0, currentPlaySec).toFixed(2)),
-                                  });
-                                }}
-                                className="px-1.5 py-0.5 rounded bg-[#EEF4DF] border border-[#B6CDA2] font-bold hover:bg-[#B6CDA2]/60"
-                              >
-                                Now
-                              </button>
-                              <span className="font-semibold text-stone-600 ml-1">End:</span>
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                value={part.endSec}
-                                onChange={(e) =>
-                                  updatePart(idx, { endSec: Math.max(0, Number(e.target.value) || 0) })
-                                }
-                                className="w-12 px-1 py-0.5 border border-[#B6CDA2] rounded text-center font-mono-tabular"
-                              />
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  updatePart(idx, {
-                                    endSec: Number(Math.max(part.startSec + 0.25, currentPlaySec).toFixed(2)),
-                                  });
-                                }}
-                                className="px-1.5 py-0.5 rounded bg-[#EEF4DF] border border-[#B6CDA2] font-bold hover:bg-[#B6CDA2]/60"
-                              >
-                                Now
-                              </button>
+                              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                                <span className="font-semibold text-stone-600">Start:</span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={part.startSec}
+                                  onChange={(e) =>
+                                    updatePart(idx, {
+                                      startSec: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className={`w-13 px-1 py-0.5 border rounded text-center font-mono-tabular transition-all ${
+                                    nowFlashKey === `${idx}-start`
+                                      ? 'border-emerald-600 ring-2 ring-emerald-400/60 bg-emerald-50'
+                                      : 'border-[#B6CDA2]'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePart(idx, {
+                                      startSec: Number(Math.max(0, currentPlaySec).toFixed(2)),
+                                    });
+                                    setNowFlashKey(`${idx}-start`);
+                                    scheduleTimer(() => setNowFlashKey(null), 700);
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded border font-bold active:scale-95 transition-all ${
+                                    nowFlashKey === `${idx}-start`
+                                      ? 'bg-emerald-700 border-emerald-800 text-white'
+                                      : 'bg-[#EEF4DF] border-[#B6CDA2] hover:bg-[#B6CDA2]/60'
+                                  }`}
+                                >
+                                  {nowFlashKey === `${idx}-start` ? '✓' : 'Now'}
+                                </button>
+                              </span>
+                              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                                <span className="font-semibold text-stone-600">End:</span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={part.endSec}
+                                  onChange={(e) =>
+                                    updatePart(idx, {
+                                      endSec: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className={`w-13 px-1 py-0.5 border rounded text-center font-mono-tabular transition-all ${
+                                    nowFlashKey === `${idx}-end`
+                                      ? 'border-emerald-600 ring-2 ring-emerald-400/60 bg-emerald-50'
+                                      : 'border-[#B6CDA2]'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updatePart(idx, {
+                                      endSec: Number(
+                                        Math.max(part.startSec + 0.25, currentPlaySec).toFixed(2)
+                                      ),
+                                    });
+                                    setNowFlashKey(`${idx}-end`);
+                                    scheduleTimer(() => setNowFlashKey(null), 700);
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded border font-bold active:scale-95 transition-all ${
+                                    nowFlashKey === `${idx}-end`
+                                      ? 'bg-emerald-700 border-emerald-800 text-white'
+                                      : 'bg-[#EEF4DF] border-[#B6CDA2] hover:bg-[#B6CDA2]/60'
+                                  }`}
+                                >
+                                  {nowFlashKey === `${idx}-end` ? '✓' : 'Now'}
+                                </button>
+                              </span>
                             </div>
 
                             <div className="flex items-center gap-1 flex-wrap bg-white p-1.5 rounded-lg border border-[#B6CDA2]/50">
@@ -3000,7 +3529,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                                     e.stopPropagation();
                                     updatePart(idx, { repeatCount: rc });
                                   }}
-                                  className={`px-1.5 py-0.5 rounded border font-bold ${
+                                  className={`px-1.5 py-0.5 rounded border font-bold active:scale-95 transition-all ${
                                     part.repeatCount === rc
                                       ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                                       : 'bg-[#FCF9F0] border-[#B6CDA2]/50 text-stone-700'
@@ -3028,26 +3557,34 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
-                )}
+                    })
+                  )}
+                </div>
 
                 {parts.length > 0 && (
-                  <div className="pt-2 border-t border-stone-200 flex flex-wrap items-center gap-2">
+                  <div className="shrink-0 pt-2 border-t border-stone-200 flex flex-wrap items-center gap-2">
                     <input
                       type="text"
                       value={presetName}
                       onChange={(e) => setPresetName(e.target.value)}
                       placeholder="Preset name (e.g. Surah Al-Kahf 3 Parts)"
-                      className="flex-1 min-w-[160px] min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-xs"
+                      className="flex-1 min-w-[140px] min-h-[36px] px-2.5 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] text-xs"
                     />
                     <button
                       type="button"
                       onClick={handleSavePreset}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B6CDA2] text-black text-xs font-bold hover:bg-[#a3be8c]"
+                      className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold active:scale-95 transition-all ${
+                        presetSavedFlash
+                          ? 'bg-emerald-700 text-white ring-2 ring-emerald-400'
+                          : 'bg-[#B6CDA2] text-black hover:bg-[#a3be8c]'
+                      }`}
                     >
-                      <BookmarkCheck className="w-3.5 h-3.5" />
-                      <span>Save Preset</span>
+                      {presetSavedFlash ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <BookmarkCheck className="w-3.5 h-3.5" />
+                      )}
+                      <span>{presetSavedFlash ? 'Saved & Synced!' : 'Save Preset'}</span>
                     </button>
                   </div>
                 )}
@@ -3056,21 +3593,24 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           )}
         </div>
 
-        {/* RIGHT COLUMN: Personal My Voice Recording (with Direct Prev/Next Ayah right inside!) + Presets */}
-        <div className="space-y-3 min-w-0">
-          <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-3 text-xs">
+        {/* RIGHT COLUMN: Personal My Voice Recording + Presets (Internal Scroll Only!) */}
+        <div
+          className={`${
+            mobileStudioTab === 'voice' ? 'flex' : 'hidden'
+          } lg:flex flex-col min-h-0 h-full overflow-y-auto custom-scrollbar gap-2.5 pr-0.5`}
+        >
+          <div className="rounded-xl border border-[#B6CDA2] bg-white p-3 space-y-2.5 text-xs shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-200">
               <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
                 <Mic className="w-4 h-4 text-emerald-800" />
                 <span>My Voice · تسجيل صوتي</span>
               </h3>
 
-              {/* Direct Prev / Next Ayah right inside Voice Recorder (Zero scroll up!) */}
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => handleStepAyah(-1)}
-                  className="min-h-[36px] px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/30 inline-flex items-center gap-0.5"
+                  className="min-h-[34px] px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/30 active:scale-95 transition-all inline-flex items-center gap-0.5"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Prev</span>
@@ -3081,7 +3621,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 <button
                   type="button"
                   onClick={() => handleStepAyah(1)}
-                  className="min-h-[36px] px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/30 inline-flex items-center gap-0.5"
+                  className="min-h-[34px] px-2 py-1 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/30 active:scale-95 transition-all inline-flex items-center gap-0.5"
                 >
                   <span>Next</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -3106,7 +3646,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setVoiceScope('ayah')}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
                     voiceScope === 'ayah'
                       ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                       : 'bg-[#FCF9F0] border-[#B6CDA2]/60 text-stone-700'
@@ -3117,7 +3657,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setVoiceScope('words')}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold active:scale-95 transition-all ${
                     voiceScope === 'words'
                       ? 'bg-[#B6CDA2] border-[#B6CDA2] text-black'
                       : 'bg-[#FCF9F0] border-[#B6CDA2]/60 text-stone-700'
@@ -3133,14 +3673,14 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               value={voiceLabel}
               onChange={(e) => setVoiceLabel(e.target.value)}
               placeholder={`Label (optional, e.g. My ${activeAyahLabel})`}
-              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0]"
+              className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[#B6CDA2] bg-[#FCF9F0]"
             />
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={startOrStopRecordingVoice}
-                className={`min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-white ${
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-bold text-white active:scale-95 transition-all ${
                   isRecordingVoice
                     ? 'bg-red-700 hover:bg-red-800 animate-pulse'
                     : 'bg-emerald-800 hover:bg-emerald-900'
@@ -3162,7 +3702,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               <button
                 type="button"
                 onClick={() => uploadVoiceRef.current?.click()}
-                className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/25"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#B6CDA2] bg-[#FCF9F0] font-bold hover:bg-[#B6CDA2]/25 active:scale-95 transition-all"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Upload Clip</span>
@@ -3175,7 +3715,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveVoiceMapping}
-                  className="w-full min-h-[40px] py-1.5 px-3 rounded-lg bg-emerald-800 text-white font-bold hover:bg-emerald-900 inline-flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[38px] py-1.5 px-3 rounded-lg bg-emerald-800 text-white font-bold hover:bg-emerald-900 active:scale-95 transition-all inline-flex items-center justify-center gap-1.5"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Save for {activeAyahLabel}</span>
@@ -3189,7 +3729,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
               </div>
             )}
 
-            <div className="pt-2 border-t border-stone-200 space-y-1.5 max-h-[210px] overflow-y-auto custom-scrollbar">
+            <div className="pt-2 border-t border-stone-200 space-y-1.5 max-h-[190px] overflow-y-auto custom-scrollbar">
               <div className="text-[11px] font-bold text-stone-700">
                 Saved Voice Recordings ({voiceMappings.length})
               </div>
@@ -3201,7 +3741,11 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                 voiceMappings.map((vm) => (
                   <div
                     key={vm.id}
-                    className="p-2 rounded-lg bg-[#FCF9F0] border border-[#B6CDA2]/60 flex items-center justify-between gap-2"
+                    className={`p-2 rounded-lg border flex items-center justify-between gap-2 transition-all ${
+                      voiceSavedId === vm.id
+                        ? 'bg-emerald-50 border-emerald-600 ring-2 ring-emerald-400/70'
+                        : 'bg-[#FCF9F0] border-[#B6CDA2]/60'
+                    }`}
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold text-stone-900 truncate">
@@ -3215,7 +3759,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handlePlayVoiceMapping(vm)}
-                        className="p-1.5 rounded-lg bg-emerald-800 text-white hover:bg-emerald-900"
+                        className="p-1.5 rounded-lg bg-emerald-800 text-white hover:bg-emerald-900 active:scale-95 transition-all"
                         title="Play"
                       >
                         <Volume2 className="w-3.5 h-3.5" />
@@ -3229,7 +3773,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                             deleteVoiceRecordingFromCloud(firebaseUser, vm.id).catch(() => {});
                           }
                         }}
-                        className="p-1.5 rounded-lg bg-white border border-red-200 text-red-700 hover:bg-red-50"
+                        className="p-1.5 rounded-lg bg-white border border-red-200 text-red-700 hover:bg-red-50 active:scale-95 transition-all"
                         title="Delete"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -3242,7 +3786,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
           </div>
 
           {savedPresets.length > 0 && (
-            <div className="rounded-xl border border-[#B6CDA2] bg-white p-3.5 space-y-2 text-xs">
+            <div className="rounded-xl border border-[#B6CDA2] bg-white p-3 space-y-2 text-xs shrink-0">
               <div className="font-bold text-stone-900">Saved Division Presets</div>
               <div className="space-y-1.5 max-h-[180px] overflow-y-auto custom-scrollbar">
                 {savedPresets.map((p) => (
@@ -3252,8 +3796,12 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => handleLoadPreset(p)}
-                      className="text-left min-w-0 flex-1"
+                      onClick={() => {
+                        handleLoadPreset(p);
+                        setIsSetupOpen(false);
+                        setMobileStudioTab('divide');
+                      }}
+                      className="text-left min-w-0 flex-1 active:scale-[0.98] transition-all"
                     >
                       <div className="font-bold text-stone-900 truncate">{p.name}</div>
                       <div className="text-[10.5px] text-stone-600">
@@ -3266,9 +3814,9 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                           type="button"
                           onClick={() => {
                             stopPlayback();
-                            onUsePresetInMushaf(p);
+                            onUsePresetInMushaf(p, true);
                           }}
-                          className="px-2 py-1 rounded border border-emerald-700 bg-[#EEF4DF] text-emerald-950 font-bold text-[10.5px] hover:bg-[#B6CDA2]"
+                          className="px-2 py-1 rounded border border-emerald-700 bg-[#EEF4DF] text-emerald-950 font-bold text-[10.5px] hover:bg-[#B6CDA2] active:scale-95 transition-all"
                           title="Open and play this divided audio in Mushaf"
                         >
                           Mushaf ↗
@@ -3281,7 +3829,7 @@ export const AudioDivisionView: React.FC<AudioDivisionViewProps> = ({
                           setSavedPresets(next);
                           onDividedPresetsChange?.(next);
                         }}
-                        className="p-1 rounded border border-red-200 bg-white text-red-700 hover:bg-red-50"
+                        className="p-1 rounded border border-red-200 bg-white text-red-700 hover:bg-red-50 active:scale-95 transition-all"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
