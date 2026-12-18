@@ -58,8 +58,10 @@ import {
   decodeAudioBufferForUrl,
   DividedSliceHandle,
   playBufferSlice,
+  unlockAudioContext,
 } from '../utils/dividedAudioEngine';
 import { getAudioBlobUrl, loadCustomAudioMeta } from '../utils/customAudioStore';
+import { getOfflineAudioBlobUrl } from '../utils/offlineStudioStore';
 import {
   deletePageAnnotation,
   getPageAnnotation,
@@ -559,6 +561,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   const dividedRunIdRef = useRef<number>(0);
   const dividedPausedRef = useRef<boolean>(false);
   const inDividedGapRef = useRef<boolean>(false);
+  const dividedFallbackResumeRef = useRef<(() => void) | null>(null);
   const activeDividedSourceKeyRef = useRef<string | null>(null);
   const activeDividedBlobUrlRef = useRef<string | null>(null);
   const lastPreferredDivNonceRef = useRef<number>(0);
@@ -1577,6 +1580,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
     dividedRunIdRef.current += 1;
     dividedPausedRef.current = false;
     inDividedGapRef.current = false;
+    dividedFallbackResumeRef.current = null;
     dividedSliceHandleRef.current?.stop();
     dividedSliceHandleRef.current = null;
     if (dividedPollRef.current !== null) {
@@ -1664,10 +1668,24 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       }
 
       if (preset.audioUrl) {
+        const sKey = `url:${preset.audioUrl}`;
+        const offlineUrl = await getOfflineAudioBlobUrl(preset.audioUrl, sKey);
+        if (offlineUrl) {
+          if (activeDividedBlobUrlRef.current && activeDividedBlobUrlRef.current !== offlineUrl) {
+            URL.revokeObjectURL(activeDividedBlobUrlRef.current);
+          }
+          activeDividedBlobUrlRef.current = offlineUrl;
+          activeDividedSourceKeyRef.current = sKey;
+          return {
+            url: offlineUrl,
+            offsetSec: preset.startOffsetSec || 0,
+            sourceKey: sKey,
+          };
+        }
         return {
           url: preset.audioUrl,
           offsetSec: preset.startOffsetSec || 0,
-          sourceKey: `url:${preset.audioUrl}`,
+          sourceKey: sKey,
         };
       }
 
@@ -1679,10 +1697,24 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           preset.scope === 'ayah' && rec.ayahAudioBaseUrl
             ? `${rec.ayahAudioBaseUrl.replace(/\/+$/, '')}/${sPad}${aPad}.mp3`
             : `${rec.serverUrl.replace(/\/+$/, '')}/${sPad}.mp3`;
+        const sKey = `rec:${rec.id}:${sNum}:${preset.scope === 'ayah' ? aNum : 'surah'}`;
+        const offlineUrl = await getOfflineAudioBlobUrl(url, sKey);
+        if (offlineUrl) {
+          if (activeDividedBlobUrlRef.current && activeDividedBlobUrlRef.current !== offlineUrl) {
+            URL.revokeObjectURL(activeDividedBlobUrlRef.current);
+          }
+          activeDividedBlobUrlRef.current = offlineUrl;
+          activeDividedSourceKeyRef.current = sKey;
+          return {
+            url: offlineUrl,
+            offsetSec: preset.startOffsetSec || 0,
+            sourceKey: sKey,
+          };
+        }
         return {
           url,
           offsetSec: preset.startOffsetSec || 0,
-          sourceKey: `rec:${rec.id}:${sNum}:${preset.scope === 'ayah' ? aNum : 'surah'}`,
+          sourceKey: sKey,
         };
       }
       return null;
@@ -1748,7 +1780,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       }
 
       // Primary path: Sample-accurate Web Audio AudioBufferSourceNode slice playback
-      const decodedBuffer = await decodeAudioBufferForUrl(url);
+      const decodedBuffer = await decodeAudioBufferForUrl(url, sourceKey);
       if (dividedRunIdRef.current !== runId) return;
 
       if (decodedBuffer && decodedBuffer.duration > 0.05) {
@@ -1775,17 +1807,35 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           }
         );
         dividedSliceHandleRef.current = handle;
-        await handle.done;
+        const startedOk = await handle.started;
+        if (dividedRunIdRef.current !== runId) {
+          if (dividedSliceHandleRef.current === handle) {
+            dividedSliceHandleRef.current = null;
+          }
+          return;
+        }
+        if (startedOk) {
+          await handle.done;
+          if (dividedSliceHandleRef.current === handle) {
+            dividedSliceHandleRef.current = null;
+          }
+          return;
+        }
         if (dividedSliceHandleRef.current === handle) {
           dividedSliceHandleRef.current = null;
         }
-        return;
       }
 
       // Fallback path: Hardened HTMLAudioElement with post-play() re-seek check
       const ensureDividedAudioEl = async (forceRecreate = false): Promise<HTMLAudioElement | null> => {
         let el = audioRef.current;
-        if (forceRecreate || !el || activeDividedSourceKeyRef.current !== sourceKey || !el.src) {
+        if (
+          forceRecreate ||
+          !el ||
+          activeDividedSourceKeyRef.current !== sourceKey ||
+          !el.src ||
+          Boolean(el.error)
+        ) {
           if (el) {
             el.pause();
             el.onloadedmetadata = null;
@@ -1909,12 +1959,14 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         let checkTimer: number | null = null;
         let rafId: number | null = null;
         let playStartedAt = 0;
+        let sawInsideWindow = false;
         const sliceDurMs = Math.max(180, (safeEnd - safeStart) * 1000);
 
         const cleanup = () => {
           if (settled) return;
           settled = true;
           activeAudio.pause();
+          dividedFallbackResumeRef.current = null;
           if (checkTimer !== null) window.clearInterval(checkTimer);
           if (rafId !== null) window.cancelAnimationFrame(rafId);
           activeAudio.ontimeupdate = null;
@@ -1932,19 +1984,40 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             return;
           }
           const cur = activeAudio.currentTime;
+          if (cur < safeEnd - 0.12 && cur >= Math.max(0, safeStart - 0.5)) {
+            sawInsideWindow = true;
+          }
           const elapsedMs = performance.now() - playStartedAt;
           const pastInitialSettle =
-            elapsedMs >= Math.min(140, sliceDurMs * 0.25) || cur < safeEnd - 0.12;
+            sawInsideWindow || elapsedMs >= Math.min(2000, sliceDurMs * 0.65);
           if (activeAudio.ended || (cur >= safeEnd - 0.04 && pastInitialSettle)) {
             cleanup();
           }
         };
 
         const rafTick = () => {
-          if (settled) return;
+          if (settled || dividedPausedRef.current) return;
           checkProgress();
-          if (!settled) {
+          if (!settled && !dividedPausedRef.current) {
             rafId = window.requestAnimationFrame(rafTick);
+          }
+        };
+
+        const attachWatchers = () => {
+          if (!playStartedAt) playStartedAt = performance.now();
+          activeAudio.ontimeupdate = checkProgress;
+          if (checkTimer === null) {
+            checkTimer = window.setInterval(checkProgress, 40);
+          }
+          if (rafId === null && !dividedPausedRef.current) {
+            rafId = window.requestAnimationFrame(rafTick);
+          }
+        };
+
+        dividedFallbackResumeRef.current = () => {
+          if (!settled && !dividedPausedRef.current) {
+            setAudioStatusMsg(null);
+            attachWatchers();
           }
         };
 
@@ -1983,17 +2056,20 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
               setIsPausedAudio(false);
               setIsPlaying(true);
               setIsBufferingAudio(false);
+              setAudioStatusMsg(null);
               // Attach watchers strictly AFTER play() resolves so stale currentTime NEVER skips repeats!
-              activeAudio.ontimeupdate = checkProgress;
-              checkTimer = window.setInterval(checkProgress, 40);
-              rafId = window.requestAnimationFrame(rafTick);
+              attachWatchers();
             })
             .catch(() => {
+              if (settled || dividedRunIdRef.current !== runId) {
+                cleanup();
+                return;
+              }
+              dividedPausedRef.current = true;
               setIsPlaying(false);
-              setIsPausedAudio(false);
+              setIsPausedAudio(true);
               setIsBufferingAudio(false);
-              setAudioStatusMsg('Browser blocked playback — tap Play to start divided parts.');
-              cleanup();
+              setAudioStatusMsg('Tap Resume to allow audio playback.');
             });
         };
 
@@ -2098,11 +2174,14 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
             await waitDividedGap(380, runId);
             if (dividedRunIdRef.current !== runId) break;
             setRepeatStatusLabel(`Connecting Parts 1–${idx + 1}…`);
+            const cumSlice = preset.parts.slice(0, idx + 1);
+            const cumStart = Math.min(...cumSlice.map((p) => p.startSec));
+            const cumEnd = Math.max(...cumSlice.map((p) => p.endSec));
             await playDividedSliceOnce(
               resolved.url,
               resolved.sourceKey,
-              resolved.offsetSec + preset.parts[0].startSec,
-              resolved.offsetSec + part.endSec,
+              resolved.offsetSec + cumStart,
+              resolved.offsetSec + cumEnd,
               runId
             );
           }
@@ -2132,7 +2211,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       stepCompletingRef.current = false;
       setAudioStatusMsg(null);
 
-      // Path -2: Divided Audio Preset (`divided:<presetId>`)
+      // Path -2: Divided Audio Preset (`divided:<presetId>`) — ALWAYS honor part repeats & cumulative mode
       if (chosenId.startsWith('divided:')) {
         const presetId = chosenId.slice('divided:'.length);
         const preset =
@@ -2147,7 +2226,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
         const hasPerAyahParts = preset.parts.some((p) => typeof p.ayahNumber === 'number');
         if (!hasPerAyahParts || preset.scope === 'ayah') {
-          await playDividedPresetQueue(preset, 0, false);
+          await playDividedPresetQueue(preset, 0, preset.orderMode === 'single');
           return;
         }
 
@@ -2157,48 +2236,14 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         if (partIdx < 0) {
           setIsPlaying(false);
           setIsBufferingAudio(false);
-          setAudioStatusMsg(`Ayah ${s}:${a} is not in "${preset.name}" — tap All (${preset.parts.length}) or switch Ayah.`);
+          setAudioStatusMsg(
+            `Ayah ${s}:${a} is not in "${preset.name}" — tap Play or switch Ayah.`
+          );
           loopStateRef.current = null;
           return;
         }
 
-        const part = preset.parts[partIdx];
-        const runId = dividedRunIdRef.current;
-        setActiveDividedPartIdx(partIdx);
-        setSelectedAyahKey(`${s}:${a}`);
-        setRepeatStatusLabel(
-          `${part.label} (${part.startSec}s–${part.endSec}s) · ${
-            formatRepeatProgress() || `${partIdx + 1}/${preset.parts.length}`
-          }`
-        );
-        syncPageIfNeeded(s, a);
-
-        setIsBufferingAudio(true);
-        const resolved = await resolveDividedPresetAudioSource(preset, s, a);
-        if (!resolved || dividedRunIdRef.current !== runId) {
-          setIsBufferingAudio(false);
-          setIsPlaying(false);
-          if (!resolved) setAudioStatusMsg(`Audio source missing for "${preset.name}".`);
-          return;
-        }
-
-        activePlayTargetRef.current = { surah: s, ayah: a, reciterId: chosenId };
-        await playDividedSliceOnce(
-          resolved.url,
-          resolved.sourceKey,
-          resolved.offsetSec + part.startSec,
-          resolved.offsetSec + part.endSec,
-          runId,
-          part.useVoiceMappingId
-        );
-
-        if (dividedRunIdRef.current === runId && !dividedPausedRef.current) {
-          await waitDividedGap(350, runId);
-          if (dividedRunIdRef.current === runId && !dividedPausedRef.current) {
-            stepCompletingRef.current = true;
-            advancePlaybackLoop();
-          }
-        }
+        await playDividedPresetQueue(preset, partIdx, preset.orderMode === 'single');
         return;
       }
 
@@ -2507,7 +2552,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
         setAudioStatusMsg('Failed to initialize recitation audio.');
       }
     },
-    [reciters, selectedReciterId, voiceMappings, selectedWordIndex, formatRepeatProgress, syncPageIfNeeded, advancePlaybackLoop]
+    [reciters, selectedReciterId, voiceMappings, selectedWordIndex, dividedPresets, playDividedPresetQueue, formatRepeatProgress, syncPageIfNeeded, advancePlaybackLoop]
   );
 
   useEffect(() => {
@@ -2516,9 +2561,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
   const playAllDividedPreset = useCallback(
     (preset: DividedAyahPreset) => {
+      void unlockAudioContext();
       if (preset.parts.length === 0) return;
       setShowRangePopover(false);
-      playDividedPresetQueue(preset, 0, false);
+      playDividedPresetQueue(preset, 0, preset.orderMode === 'single');
     },
     [playDividedPresetQueue]
   );
@@ -2555,6 +2601,7 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
 
   const startRangePlayback = useCallback(
     (reciterIdOverride?: string) => {
+      void unlockAudioContext();
       const chosenId = reciterIdOverride || selectedReciterId;
       if (chosenId.startsWith('divided:')) {
         const presetId = chosenId.slice('divided:'.length);
@@ -2562,16 +2609,13 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
           dividedPresets.find((p) => p.id === presetId) ||
           loadDividedAyahPresets().find((p) => p.id === presetId);
         if (preset && preset.parts.length > 0) {
-          const perAyahParts = preset.parts.filter((p) => typeof p.ayahNumber === 'number');
-          if (!customRangeActive || perAyahParts.length === 0 || preset.scope === 'ayah') {
-            setShowRangePopover(false);
-            if (preset.orderMode === 'single') {
-              playDividedPresetQueue(preset, activeDividedPartIdx ?? 0, true);
-            } else {
-              playDividedPresetQueue(preset, 0, false);
-            }
-            return;
+          setShowRangePopover(false);
+          if (preset.orderMode === 'single') {
+            playDividedPresetQueue(preset, activeDividedPartIdx ?? 0, true);
+          } else {
+            playDividedPresetQueue(preset, 0, false);
           }
+          return;
         }
       }
 
@@ -2609,7 +2653,8 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   );
 
   const togglePlaySelectedAyah = () => {
-    if (isPlaying && (dividedSliceHandleRef.current || audioRef.current)) {
+    void unlockAudioContext();
+    if (isPlaying) {
       dividedPausedRef.current = true;
       dividedSliceHandleRef.current?.pause();
       audioRef.current?.pause();
@@ -2645,7 +2690,10 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
       } else if (audioRef.current && audioRef.current.src && !audioRef.current.ended) {
         audioRef.current
           .play()
-          .then(() => setIsPlaying(true))
+          .then(() => {
+            setIsPlaying(true);
+            dividedFallbackResumeRef.current?.();
+          })
           .catch(() => startRangePlayback());
       } else {
         setIsPlaying(true);
@@ -2656,6 +2704,9 @@ export const MushafDashboard: React.FC<MushafDashboardProps> = ({
   };
 
   const handleReciterChange = (newReciterId: string) => {
+    if (isPlayingRef.current) {
+      void unlockAudioContext();
+    }
     clearDividedTimers();
     audioRef.current?.pause();
     activeDividedSourceKeyRef.current = null;

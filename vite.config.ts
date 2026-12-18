@@ -54,6 +54,45 @@ export default defineConfig(() => {
           skipWaiting: true,
           runtimeCaching: [
             {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/audio-proxy') ||
+                url.pathname.startsWith('/api/fonts/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'quran-offline-media-v1',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname === '/api/chapters' ||
+                url.pathname === '/api/reciters' ||
+                url.pathname.startsWith('/api/surah/') ||
+                url.pathname.startsWith('/api/mushaf/page/') ||
+                url.pathname.startsWith('/api/linguistics/') ||
+                url.pathname.startsWith('/api/recitations/timing/') ||
+                url.pathname.startsWith('/api/recitations/word-timings/') ||
+                url.pathname.startsWith('/api/tafsir/') ||
+                url.pathname.startsWith('/api/hizb-quarters/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'quran-offline-api-v1',
+                expiration: {
+                  maxEntries: 400,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
               urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
               handler: 'NetworkOnly',
             },

@@ -988,9 +988,13 @@ export function createApp(): express.Express {
     'everyayah.com',
     'mp3quran.net',
     'audio.qurancdn.com',
+    'qurancdn.com',
     'verses.quran.foundation',
+    'verses.quran.com',
     'download.quranicaudio.com',
+    'quranicaudio.com',
     'cdn.islamic.network',
+    'islamic.network',
   ];
 
   app.get('/api/audio-proxy', async (req, res) => {

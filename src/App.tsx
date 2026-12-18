@@ -26,6 +26,7 @@ import { PistachioParticles } from './components/PistachioParticles';
 import { auth, testConnection } from './firebase';
 import { loadCustomAudioMeta } from './utils/customAudioStore';
 import { loadDividedAyahPresets, loadVoiceMappings } from './utils/audioDivisionStore';
+import { fetchJsonWithOfflineCache } from './utils/offlineStudioStore';
 import {
   deleteLearningWordFromCloud,
   deletePlaylistFromCloud,
@@ -242,14 +243,22 @@ export default function App() {
   }, [viewport]);
 
   useEffect(() => {
-    fetch('/api/chapters?v=v2-15line', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((d) => setChapters(d.chapters || []))
+    fetchJsonWithOfflineCache<{ chapters?: Chapter[] }>(
+      '/api/chapters?v=v2-15line',
+      'chapters-v2'
+    )
+      .then((d) => {
+        if (d?.chapters) setChapters(d.chapters);
+      })
       .catch(() => {});
 
-    fetch('/api/reciters')
-      .then((r) => r.json())
-      .then((d) => setReciters(d.reciters || []))
+    fetchJsonWithOfflineCache<{ reciters?: ReciterProfile[] }>(
+      '/api/reciters',
+      'reciters-catalog'
+    )
+      .then((d) => {
+        if (d?.reciters) setReciters(d.reciters);
+      })
       .catch(() => {});
 
     fetch('/api/recitations/playlists')
